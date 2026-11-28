@@ -134,32 +134,8 @@ jobs:
             --source "$GITHUB_WORKSPACE" --artifacts "$RUNNER_TEMP/s05-inputs" \
             --output "$output" --mode boundary --caller-spans --clock-only --capture-commit-span
           .venv/bin/python "$driver_dir/diagnose_concordia_cpu.py" observe --source "$GITHUB_WORKSPACE" --output "$output"
-          PYTHONPATH="$driver_dir" .venv/bin/python - "$output" <<'PY'
-          import json
-          from pathlib import Path
-          import sys
-
-          from diagnose_concordia_cpu import verify_caller_collection
-
-          output = Path(sys.argv[1])
-          collection = verify_caller_collection(output, clock_only=True, capture_commit_span=True)
-          report = json.loads((output / "report.json").read_bytes())
-          if report["source_commit"] != "dc4c06588f0b2170b3a530548e7f475c1112ea42":
-              raise ValueError("clock-only report has a different source")
-          probes = [json.loads(line) for line in (output / "probe-accounting.jsonl").read_text().splitlines()]
-          governed = report["s06"]["deterministic_busy"]
-          if [row["sample"] for row in governed] != list(range(6)) or not all(
-              row["worker_observed"] and row["diagnostic_timeline"] in probes
-              and row["diagnostic_timeline"]["caller"] == "qualify_ai_jobs.py"
-              and row["diagnostic_timeline"]["sample"] == row["sample"]
-              for row in governed
-          ):
-              raise ValueError("incomplete S06 sample-to-span binding")
-          collection["s06_governed"] = report["gates"]["s06_governed"]
-          collection["original_evaluator_result"] = report["instrumented_evaluated_status"]
-          (output / "collection.json").write_text(json.dumps(collection, indent=2) + "\n", encoding="utf-8")
-          raise SystemExit(collection["original_evaluator_result"] != "PASS")
-          PY
+          .venv/bin/python "$driver_dir/diagnose_concordia_cpu.py" clock-only-result --output "$output" \
+            --source-commit dc4c06588f0b2170b3a530548e7f475c1112ea42
       - name: Real Windows execution with disposable WFP control and audit
         if: runner.os == 'Windows'
         shell: pwsh
