@@ -326,7 +326,8 @@ class LocalRuntime:
         process = self._process
         try:
             if process is not None:
-                cleanup_deadline = time.monotonic() + 2
+                cleanup_budget = 2
+                cleanup_deadline = time.monotonic() + cleanup_budget
                 exit_code = process.poll()
                 if (exit_code is None and not self._termination_imposed
                         and self._failure is not None
@@ -357,7 +358,8 @@ class LocalRuntime:
                             os.killpg(process.pid, signal.SIGKILL)
                     else:
                         process.kill()  # Job active-process limit forbids descendants.
-                process.wait(timeout=max(0, cleanup_deadline - time.monotonic()))
+                remaining = cleanup_deadline - time.monotonic()
+                process.wait(timeout=min(cleanup_budget, max(0, remaining)))
                 if self._reader is not None and self._reader.ident is not None:
                     self._reader.join(timeout=0.25)
                 if self._writer is not None and self._writer.ident is not None:
