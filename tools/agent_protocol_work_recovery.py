@@ -349,14 +349,25 @@ def adoption_plan(canonical, target, commit, repository, *, work=None):
         source.candidate_delta(snapshot, baseline, target, repository, snapshot["commit_sha"])
     manifest = ops.manifest(canonical, commit)
     version, _ = accepted_routing(canonical, commit)
+    entries = git(canonical, "ls-tree", "-z", commit, "--", *WORK_FILES).split(b"\0")
+    source.require(entries[-1] == b"", "canonical Work bytes/mode drift")
+    work_paths = {path.encode() for path in WORK_FILES}
+    tree_entries = {}
+    for entry in entries[:-1]:
+        metadata, separator, path_bytes = entry.partition(b"\t")
+        source.require(
+            separator and path_bytes in work_paths and path_bytes not in tree_entries,
+            "canonical Work bytes/mode drift",
+        )
+        tree_entries[path_bytes] = metadata.split()
     work = []
     for path in WORK_FILES:
         data = source.read_regular(regular(canonical, path))
-        observed = git(canonical, "ls-tree", commit, "--", path).decode().split()
+        observed = tree_entries.get(path.encode(), ())
         source.require(
-            len(observed) == 4
-            and observed[:2] == ["100644", "blob"]
-            and observed[2] == ops.blob(data),
+            len(observed) == 3
+            and observed[:2] == [b"100644", b"blob"]
+            and observed[2] == ops.blob(data).encode(),
             "canonical Work bytes/mode drift",
         )
         work.append(
