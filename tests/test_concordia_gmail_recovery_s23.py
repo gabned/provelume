@@ -10,6 +10,7 @@ from provelume.email_contract import EmailContractError
 from provelume.google_adapters import SyntheticGoogleAdapter
 from provelume.google_contract import GoogleItem, GooglePage
 from provelume.index import verified_email_text_artifact
+from provelume.paths import native_path
 from provelume.service import ProvelumeInstance
 
 
@@ -47,14 +48,14 @@ def test_gmail_cannot_be_relabelled_as_local_or_lose_provider_binding(tmp_path, 
     instance, message = acquire(tmp_path)
     artifact = next(row for row in instance.store.list_derived_artifacts()
                     if row["kind"] == "email_message_bundle")
-    path = instance.root / artifact["storage_ref"]
+    path = native_path(instance.root / artifact["storage_ref"])
     manifest = json.loads(path.read_text())
     manifest[field] = value
     payload = json.dumps(manifest).encode()
     path.write_bytes(payload)
     artifact["checksum"] = hashlib.sha256(payload).hexdigest()
-    (instance.store.paths.derived_artifacts / (artifact["id"] + ".json")).write_text(
-        json.dumps(artifact))
+    record = native_path(instance.store.paths.derived_artifacts / (artifact["id"] + ".json"))
+    record.write_text(json.dumps(artifact))
     assert verified_email_text_artifact(instance.store, message["version_id"]) is None
     assert instance.email._bundle_for_message(message["id"]) is None
 

@@ -29,6 +29,7 @@ from .google_contract import (
     source_fingerprint,
 )
 from .operations import OperationLedger
+from .paths import native_path
 from .scheduler_model import schedule_payload
 from .storage import InstanceStore, utc_now
 
@@ -135,7 +136,7 @@ class GoogleSourceManager:
 
     def _instance_record(self, connector_instance_id: str) -> dict[str, Any]:
         instance_id = require_identifier(connector_instance_id, "instance")
-        path = self.instances / f"{instance_id}.json"
+        path = native_path(self.instances / f"{instance_id}.json")
         if not path.is_file():
             raise GoogleContractError(
                 "google_payload_invalid", "Google connector instance was not found"
@@ -221,11 +222,12 @@ class GoogleSourceManager:
     def list_instances(
         self, *, local: bool = False, include_removed: bool = False
     ) -> list[dict[str, Any]]:
-        if not self.instances.exists():
+        directory = native_path(self.instances)
+        if not directory.exists():
             return []
         values = [
             self.instance_view(path.stem, local=local)
-            for path in sorted(self.instances.glob("connector_instance_*.json"))
+            for path in sorted(directory.glob("connector_instance_*.json"))
         ]
         return [
             value
@@ -413,7 +415,7 @@ class GoogleSourceManager:
             external_id=f"google:{selected}:{normalised_kind}:sha256:{selection_sha256}",
         )
         source_id = str(connector_source["id"])
-        existing_path = self.sources / f"{source_id}.json"
+        existing_path = native_path(self.sources / f"{source_id}.json")
         if existing_path.is_file():
             existing = self.source_record(source_id)
             if existing["selection_sha256"] != selection_sha256:
@@ -456,7 +458,7 @@ class GoogleSourceManager:
 
     def _source_record(self, source_id: str) -> dict[str, Any]:
         selected = require_identifier(source_id, "source")
-        path = self.sources / f"{selected}.json"
+        path = native_path(self.sources / f"{selected}.json")
         if not path.is_file():
             raise GoogleContractError("google_payload_invalid", "Google Source was not found")
         value = self._read_json(path)
@@ -528,10 +530,11 @@ class GoogleSourceManager:
         include_removed: bool = True,
     ) -> list[dict[str, Any]]:
         selected_capability = normalise_capability(capability) if capability else None
-        if not self.sources.exists():
+        directory = native_path(self.sources)
+        if not directory.exists():
             return []
         result: list[dict[str, Any]] = []
-        for path in sorted(self.sources.glob("src_*.json")):
+        for path in sorted(directory.glob("src_*.json")):
             value = self.source_view(path.stem, local=local)
             if connector_instance_id and value["connector_instance_id"] != connector_instance_id:
                 continue
