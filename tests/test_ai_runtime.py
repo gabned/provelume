@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import threading
@@ -400,7 +401,7 @@ def test_native_diagnostic_projection_rejects_private_or_open_fields():
     assert not valid_native_failure({**value, "stderr": "private"})
 
 
-def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_path):
+def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_path, monkeypatch):
     """Deterministic Windows ordering: EOF, poll pending, then process exit signals."""
     host = runtime.LocalRuntime(tmp_path)
     calls, signalled = [], []
@@ -417,6 +418,10 @@ def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_p
     from provelume.ai_runtime_diagnostics import native_failure
 
     host.last_observation = native_failure(host._failure, code="state")
+    # A monotonic reading just below this floating-point boundary can round the
+    # computed remainder up when both reads fall on the same clock tick.
+    clock = math.nextafter(65_536.0, 0.0)
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: clock))
     host._stop()
     assert calls[0] == .25 and all(0 <= timeout <= 2 for timeout in calls)
     assert host.last_observation["exit_code"] == 0xC000001D
