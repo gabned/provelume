@@ -29,6 +29,9 @@ DISABLE_ENV = "PROVELUME_WINDOWS_SHARD_DISABLE"
 # - 4f7497af / f05571b, run 45292862680 attempt 1, artifacts 14876216085 and 14876315602.
 # - 7549f58 / c22dd11, run 45487564755 attempt 1, artifacts 14965077839 and 14965402141.
 # - Consumer module only: 1f89893, run 45766996011 attempt 1, artifact 15093455369.
+# - e31f707, run 46290900420 attempt 1: the consumer finished on shard 0
+#   before the group timed out (236.647 s). SSH completion finished all 13
+#   cases on shard 2 (0.014 s). Both costs include setup, call and teardown.
 # Two modules without a recent complete observation retain same-count historical
 # hints. Cancelled or timed-out groups retain their original status.
 # The prior S23 observations retained all 298 modules and 6211 parent cases.
@@ -41,7 +44,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_action_center_model.py', 37, 3508),
     ('tests/test_action_center_routes.py', 9, 10935),
     ('tests/test_action_notifications.py', 65, 1348),
-    ('tests/test_agent_protocol_consumer.py', 226, 202837),
+    ('tests/test_agent_protocol_consumer.py', 226, 236647),
     ('tests/test_agent_protocol_consumer_scope.py', 37, 68),
     ('tests/test_agent_protocol_transfer.py', 38, 81870),
     ('tests/test_agent_protocol_v1_2.py', 15, 145502),
@@ -306,7 +309,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_source_exclusion_contention.py', 12, 3722),
     ('tests/test_source_exclusions.py', 47, 3927),
     ('tests/test_source_reconciliation.py', 17, 6620),
-    ('tests/test_ssh_agent_completion_diagnostics.py', 6, 9),
+    ('tests/test_ssh_agent_completion_diagnostics.py', 13, 14),
     ('tests/test_ssh_agent_report_commit.py', 6, 34),
     ('tests/test_ssh_agent_windows_io_completion.py', 5, 4),
     ('tests/test_startup_diagnostic_copy.py', 21, 2064),
