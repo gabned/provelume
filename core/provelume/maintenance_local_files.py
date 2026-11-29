@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from .paths import native_path
+from provelume.paths import native_path
 
 
 class MaintenanceTargetError(ValueError):
