@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import threading
@@ -400,7 +401,7 @@ def test_native_diagnostic_projection_rejects_private_or_open_fields():
     assert not valid_native_failure({**value, "stderr": "private"})
 
 
-def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_path):
+def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_path, monkeypatch):
     """Deterministic Windows ordering: EOF, poll pending, then process exit signals."""
     host = runtime.LocalRuntime(tmp_path)
     calls, signalled = [], []
@@ -417,6 +418,10 @@ def test_eof_precedes_native_process_signal_without_losing_exit_or_killing(tmp_p
     from provelume.ai_runtime_diagnostics import native_failure
 
     host.last_observation = native_failure(host._failure, code="state")
+    # A monotonic reading just below this floating-point boundary can round the
+    # computed remainder up when both reads fall on the same clock tick.
+    clock = math.nextafter(65_536.0, 0.0)
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: clock))
     host._stop()
     assert calls[0] == .25 and all(0 <= timeout <= 2 for timeout in calls)
     assert host.last_observation["exit_code"] == 0xC000001D
@@ -681,6 +686,70 @@ def test_native_snapshot_is_immutable_and_refuses_source_substitution(tmp_path):
             out.write(b"x")
     with ExitStack() as stack, source.open("rb") as stream, pytest.raises(ModelError):
         sealed_snapshot(stack, stream, 26, expected)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="native Linux sealed snapshots only")
+def test_linux_worker_verifies_model_while_copying_to_sealed_snapshot(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from provelume import ai_llama
+    from provelume import ai_runtime_worker as worker
+
+    model = tmp_path / "model.gguf"
+    payload = b"GGUF\x03\0\0\0" + b"model" * 300_000
+    model.write_bytes(payload)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    entry = SimpleNamespace(
+        model_size=len(payload), model_sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    reads = []
+
+    class CountedModel:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def readinto(self, buffer):
+            length = self.stream.readinto(buffer)
+            reads.append(length)
+            return length
+
+        def read(self, size):
+            data = self.stream.read(size)
+            reads.append(len(data))
+            return data
+
+    @contextmanager
+    def pinned_model(stack, path):
+        assert Path(path) == model
+        with model.open("rb") as stream:
+            yield CountedModel(stream)
+
+    def load_snapshot(directory, snapshot, libraries, *, model_stream):
+        assert directory == runtime and libraries == {} and model_stream is None
+        model.write_bytes(b"replacement")
+        assert Path(snapshot).read_bytes() == payload
+        with pytest.raises(PermissionError), open(snapshot, "wb") as out:
+            out.write(b"x")
+        return SimpleNamespace(close=lambda: None)
+
+    messages = iter(({"runtime": str(runtime), "model": str(model)}, {"operation": "unload"}))
+    events = []
+    monkeypatch.setattr(worker, "read", lambda: next(messages))
+    monkeypatch.setattr(worker, "emit", events.append)
+    monkeypatch.setattr(worker, "pinned_input", pinned_model)
+    monkeypatch.setattr(worker, "runtime_lock", lambda: {"platforms": {"linux": {}}})
+    registry = SimpleNamespace(entry=lambda _: entry)
+    monkeypatch.setattr(worker.ModelRegistry, "packaged", lambda: registry)
+    monkeypatch.setattr(ai_llama, "Llama", load_snapshot)
+
+    worker.main(containment=(None, {}))
+
+    assert [event["event"] for event in events] == ["loaded", "unloaded"]
+    assert sum(reads) == len(payload)
 
 
 def test_frozen_launcher_and_unsupported_hardware_fail_closed(monkeypatch):
