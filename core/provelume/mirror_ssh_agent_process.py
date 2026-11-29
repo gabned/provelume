@@ -102,9 +102,7 @@ class AgentWorker:
             admission = min(self.deadline, time.monotonic() + 5)
             while not self.output.exists():
                 require(
-                    self.process is not None
-                    and self.process.poll() is None
-                    and time.monotonic() < admission,
+                    self._poll_process() is None and time.monotonic() < admission,
                     "ssh_agent_unavailable",
                 )
                 time.sleep(0.01)
@@ -129,8 +127,8 @@ class AgentWorker:
                 )
             self.endpoint = endpoint
             return self
-        except BaseException:
-            self.close()
+        except BaseException as error:
+            self._close_preserving(error)
             raise
 
     def _watch(self, output, errors):
@@ -147,6 +145,16 @@ class AgentWorker:
                 self.stop_process()
                 return
 
+    def _poll_process(self):
+        # A stop already holding the lock can consume its own termination budget.
+        # Diagnostic sampling must neither wait for it nor touch its handle.
+        if not self.lock.acquire(blocking=False):
+            return "UNAVAILABLE"
+        try:
+            return self.process.poll() if self.process is not None else "STOPPED"
+        finally:
+            self.lock.release()
+
     def stop_process(self):
         with self.lock:
             if self.process is not None:
@@ -161,54 +169,67 @@ class AgentWorker:
             os.close(self.writer)
             self.writer = None
 
+    def _join_watch(self):
+        if self.watch is not None and self.watch is not threading.current_thread():
+            self.watch.join(timeout=1)
+            require(not self.watch.is_alive(), "ssh_agent_containment")
+
     def close(self):
         if self.closed:
             return
         self.closed = True
         self.stopped.set()
-        try:
+        with ExitStack() as cleanup:
+            # Stop and join before releasing files, even if reading the report fails.
+            cleanup.callback(self.resources.close)
+            cleanup.callback(self.request.clear)
+            cleanup.callback(self._join_watch)
+            cleanup.callback(self.stop_process)
             if (
                 self.output is not None
                 and self.output.with_name(self.output.name + ".done").is_file()
             ):
                 self.report = parse(self.output.with_name(self.output.name + ".done").read_bytes())
-        finally:
-            self.stop_process()
-            if self.watch is not None and self.watch is not threading.current_thread():
-                self.watch.join(timeout=1)
-                require(not self.watch.is_alive(), "ssh_agent_containment")
-            self.request.clear()
-            self.resources.close()
+
+    def _close_preserving(self, primary):
+        try:
+            self.close()
+        except Exception:
+            if primary is None:
+                raise
+            primary.add_note("SSH_AGENT_CLEANUP_FAILED")
+
+    def _completion_evidence(self):
+        completion = self.output.with_name(self.output.name + ".done")
+        end = min(self.deadline, time.monotonic() + 1)
+        while not completion.is_file() and self._poll_process() is None and time.monotonic() < end:
+            time.sleep(0.01)
+        code = self._poll_process()
+        worker_state = {
+            None: "RUNNING", 0: "EXIT_0", 2: "EXIT_2", "STOPPED": "STOPPED",
+            "UNAVAILABLE": "UNAVAILABLE",
+        }.get(code, "OTHER_EXIT")
+        return {
+            "schema": "provelume-ssh-agent-completion-failure/v1",
+            "worker_state": worker_state,
+            "completion": "PRESENT" if completion.is_file() else "ABSENT",
+            "prepared_completion": completion.with_name(completion.name + ".tmp").is_file(),
+            "trace": observe(self.output.with_name("worker-errors.bin")),
+            "raw_worker_output": "EXCLUDED",
+        }
 
     def __exit__(self, kind, error=None, _traceback=None):
-        observe_completion = self.output is not None and (
-            kind is None or isinstance(error, MirrorError)
-        )
-        if observe_completion:
-            end = min(self.deadline, time.monotonic() + 1)
-            while (
-                not self.output.with_name(self.output.name + ".done").is_file()
-                and self.process is not None
-                and self.process.poll() is None
-                and time.monotonic() < end
-            ):
-                time.sleep(0.01)
-        evidence = None
-        if observe_completion:
-            code = self.process.poll() if self.process is not None else "STOPPED"
-            worker_state = {
-                None: "RUNNING", 0: "EXIT_0", 2: "EXIT_2", "STOPPED": "STOPPED"
-            }.get(code, "OTHER_EXIT")
-            completion = self.output.with_name(self.output.name + ".done")
-            evidence = {
-                "schema": "provelume-ssh-agent-completion-failure/v1",
-                "worker_state": worker_state,
-                "completion": "PRESENT" if completion.is_file() else "ABSENT",
-                "prepared_completion": completion.with_name(completion.name + ".tmp").is_file(),
-                "trace": observe(self.output.with_name("worker-errors.bin")),
-                "raw_worker_output": "EXCLUDED",
-            }
-        self.close()
+        primary, evidence = error, None
+        try:
+            if self.output is not None and (kind is None or isinstance(error, MirrorError)):
+                evidence = self._completion_evidence()
+        except Exception as observation_error:
+            if error is None:
+                primary = observation_error
+                raise
+            error.add_note("SSH_AGENT_COMPLETION_UNAVAILABLE")
+        finally:
+            self._close_preserving(primary)
         if isinstance(error, MirrorError) and evidence is not None:
             report = self.report if type(self.report) is dict else {}
             evidence["signature_observation"] = (
