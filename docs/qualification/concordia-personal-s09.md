@@ -5,9 +5,9 @@ The ordered early-development authority is recorded in
 This candidate inherits the exact S07/S08 histories named in the
 [complete manifest](../architecture/concordia-step-0.md). Neither predecessor is
 accepted by this qualification. Their CPU findings and original experiment
-results remain authoritative under their existing owners. S09 requalification
-uses main `1679ed208f8d927de09a6ff0ef44ea89a3837d11`, where the S08 owner
-recorded [acceptance after the main checks](https://github.com/gabned/provelume/pull/478#issuecomment-7262089829).
+results remain authoritative under their existing owners. The S08 owner recorded
+[acceptance on main `1679ed2`](https://github.com/gabned/provelume/pull/478#issuecomment-7262089829).
+The S09 candidate includes main `7a70d8ab3f634bc029227e527334ad08f94a2714`.
 
 `personal-qualify` is an explicit diagnostic command for a **new synthetic target**.
 It uses the actual setup coordinator, scheduler, ingestion, search, templates,
@@ -27,6 +27,12 @@ The source test denies external network connections. An automatic source PASS
 is not an installed, browser, platform or human PASS. The command reports those
 rows explicitly as NOT_RUN. Browser/installer/offline jobs must record their own
 exact source, executable/artifact hashes, environment and original outcomes.
+
+On Windows the transit case selects a synthetic root long enough for generated
+scheduler and OCR filenames to exceed 260 characters. Both retention modes
+verify the selected new input, the excluded backlog, the sentinel and the
+restored canonical files. The backup regression also opens the ZIP directly,
+checks the named payload bytes and compares them with the extracted file.
 
 The support reference remains Windows 11 25H2 x64 Home and Pro, with distinct
 unobserved rows. The maintainer's selected manual profile is his existing

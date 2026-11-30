@@ -42,7 +42,13 @@ from .instance_schema import (
 )
 from .knowledge_object_contract import OBJECT_CANONICAL_KINDS
 from .ocr_contract import default_ocr_config, ocr_settings_from_config
-from .paths import native_path, portable_config_path, resolve_config_path, safe_instance_path
+from .paths import (
+    long_path_for_io,
+    native_path,
+    portable_config_path,
+    resolve_config_path,
+    safe_instance_path,
+)
 
 
 def replace_file(source: str | Path, target: str | Path) -> None:
@@ -387,19 +393,19 @@ class InstanceStore:
                 or any(char in record_id for char in "/\\:")
             ):
                 raise ValueError("invalid canonical object ID")
-            path = self.paths.canonical_dir(kind) / f"{record_id}.json"
+            path = long_path_for_io(self.paths.canonical_dir(kind) / f"{record_id}.json")
             if path.parent.is_symlink() or path.parent.is_junction():
                 raise ValueError("canonical object directories cannot traverse links")
             if path.is_symlink() or path.is_junction():
                 raise ValueError("canonical object records cannot traverse links")
             return load_object_file(path, kind) if path.is_file() else None
         path = self.paths.canonical_dir(kind) / f"{record_id}.json"
-        if not path.is_file():
+        if not long_path_for_io(path).is_file():
             return None
         return self._read_json(path)
 
     def list_canonical(self, kind: str) -> list[dict[str, Any]]:
-        directory = self.paths.canonical_dir(kind)
+        directory = native_path(self.paths.canonical_dir(kind))
         if not directory.exists():
             return []
         if kind in OBJECT_CANONICAL_KINDS:

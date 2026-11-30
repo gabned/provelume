@@ -1,12 +1,18 @@
 """Regression controls for the independent S09 browser evidence."""
+import hashlib
 import os
 import subprocess
 import sys
+from pathlib import Path
 
+import pytest
+
+from provelume.paths import native_path
+from provelume.personal_qualification import _canonical
 from scripts.qualify_concordia_personal_browser import candidate_command, canonical_manifest
 
 
-def test_browser_inventory_observes_the_full_set_of_canonical_files(tmp_path):
+def test_browser_inventory_observes_the_full_set_of_canonical_files(tmp_path, monkeypatch):
     for name in ("provelume.yml", "instance-manifest.json"):
         (tmp_path / name).write_bytes(b"fixture")
     for directory in ("knowledge", "originals"):
@@ -25,6 +31,31 @@ def test_browser_inventory_observes_the_full_set_of_canonical_files(tmp_path):
     assert canonical_manifest(tmp_path) != before
     original.write_bytes(b"original")
     assert canonical_manifest(tmp_path) == before
+
+    relative = Path("knowledge") / ("a" * 84) / ("b" * 84) / ("c" * 84) / "nested.json"
+    assert len(str(tmp_path / relative)) > 260
+    leaf = native_path(tmp_path / relative)
+    leaf.parent.mkdir(parents=True)
+    for content in (b"initial synthetic bytes", b"changed synthetic bytes"):
+        leaf.write_bytes(content)
+        digest = hashlib.sha256(content)
+        assert canonical_manifest(tmp_path)[relative] == digest.digest()
+        assert _canonical(tmp_path)[relative.as_posix()] == digest.hexdigest()
+    leaf.unlink()
+    assert canonical_manifest(tmp_path) == before
+    assert relative.as_posix() not in _canonical(tmp_path)
+
+    iterdir = Path.iterdir
+
+    def unreadable_directory(path):
+        if path == leaf.parent:
+            raise PermissionError("cannot enumerate synthetic directory")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable_directory)
+    for observer in (canonical_manifest, _canonical):
+        with pytest.raises(PermissionError, match="cannot enumerate synthetic directory"):
+            observer(tmp_path)
 
 
 def test_candidate_runtime_loads_the_checked_source_and_preserves_arguments(tmp_path):

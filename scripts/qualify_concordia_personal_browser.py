@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import socket
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -60,10 +62,37 @@ def candidate_command(runtime, core, program, *arguments):
 
 
 def canonical_manifest(root):
-    paths = [root / "provelume.yml", root / "instance-manifest.json"]
-    for directory in ("knowledge", "originals"):
-        paths.extend(path for path in (root / directory).rglob("*") if path.is_file())
-    return {path.relative_to(root): hashlib.sha256(path.read_bytes()).digest() for path in paths}
+    if os.name == "nt":
+        absolute = os.path.abspath(root)
+        if not absolute.startswith("\\\\?\\"):
+            if absolute.startswith("\\\\"):
+                absolute = "\\\\?\\UNC\\" + absolute[2:]
+            else:
+                absolute = "\\\\?\\" + absolute
+        root = Path(absolute)
+    pending = [(root, stat.S_IFDIR)]
+    manifest = {}
+    while pending:
+        path, expected = pending.pop()
+        info = path.lstat()
+        kind = stat.S_IFMT(info.st_mode)
+        if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or kind not in (stat.S_IFDIR, stat.S_IFREG)
+                or (expected is not None and expected != kind)):
+            raise OSError(f"Unexpected canonical entry: {path.relative_to(root)}")
+        if path == root:
+            for name in ("provelume.yml", "instance-manifest.json"):
+                pending.append((root / name, stat.S_IFREG))
+            pending.extend((root / name, stat.S_IFDIR) for name in ("knowledge", "originals"))
+        elif kind == stat.S_IFDIR:
+            pending.extend((child, None) for child in path.iterdir())
+        else:
+            relative = path.relative_to(root)
+            if relative in manifest:
+                raise OSError(f"Ambiguous canonical filename: {relative}")
+            with path.open("rb") as source:
+                manifest[relative] = hashlib.file_digest(source, "sha256").digest()
+    return manifest
 
 
 def main():
