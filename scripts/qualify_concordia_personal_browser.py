@@ -10,12 +10,24 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import socket
+import stat
 import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
+
+CANDIDATE_SOURCE = """
+import importlib.util, sys
+from pathlib import Path
+core = Path(sys.argv.pop(1))
+sys.path.insert(0, str(core))
+spec = importlib.util.find_spec("provelume")
+if spec is None or not spec.origin or Path(spec.origin).resolve() != core / "provelume/__init__.py":
+    raise RuntimeError("Candidate runtime could not verify the application source")
+"""
 
 PREPARE = """
 import json, sys
@@ -44,6 +56,49 @@ manager.set_interface_mode(sys.argv[2], expected_revision=manager.load().setting
 """
 
 
+def candidate_command(runtime, core, program, *arguments):
+    return [str(runtime), "-I", "-B", "-c", CANDIDATE_SOURCE + program, str(core),
+            *(str(value) for value in arguments)]
+
+
+def canonical_manifest(root):
+    if os.name == "nt":
+        absolute = os.path.abspath(root)
+        if not absolute.startswith("\\\\?\\"):
+            if absolute.startswith("\\\\"):
+                absolute = "\\\\?\\UNC\\" + absolute[2:]
+            else:
+                absolute = "\\\\?\\" + absolute
+        root = Path(absolute)
+    pending = [(root, stat.S_IFDIR)]
+    manifest = {}
+    while pending:
+        path, expected = pending.pop()
+        info = path.lstat()
+        kind = stat.S_IFMT(info.st_mode)
+        if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or kind not in (stat.S_IFDIR, stat.S_IFREG)
+                or (expected is not None and expected != kind)):
+            raise OSError(f"Unexpected canonical entry: {path.relative_to(root)}")
+        if path == root:
+            required = {"provelume.yml": stat.S_IFREG, "instance-manifest.json": stat.S_IFREG,
+                        "knowledge": stat.S_IFDIR, "originals": stat.S_IFDIR}
+            names = {child.name for child in root.iterdir()
+                     if os.path.normcase(child.name) in required}
+            if names != required.keys():
+                raise OSError("Missing or misspelled canonical root entry")
+            pending.extend((root / name, kind) for name, kind in required.items())
+        elif kind == stat.S_IFDIR:
+            pending.extend((child, None) for child in path.iterdir())
+        else:
+            relative = path.relative_to(root)
+            if relative in manifest:
+                raise OSError(f"Ambiguous canonical filename: {relative}")
+            with path.open("rb") as source:
+                manifest[relative] = hashlib.file_digest(source, "sha256").digest()
+    return {relative.as_posix(): digest for relative, digest in manifest.items()}
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -55,6 +110,11 @@ def main():
     options = parser.parse_args()
     # Resolving the venv interpreter symlink would silently drop its environment.
     runtime, work = options.runtime.absolute(), options.work.resolve()
+    checkout = Path(subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], text=True).strip()).resolve()
+    if checkout != Path(__file__).resolve().parents[1]:
+        raise RuntimeError("Browser driver and candidate checkout differ")
+    core = checkout / "core"
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if head != options.commit or subprocess.check_output(
             ["git", "status", "--porcelain"], text=True).strip():
@@ -65,25 +125,23 @@ def main():
               "external_requests": [], "manual": "DEFERRED_BY_MAINTAINER / NOT_RUN",
               "commit": head, "host": platform.platform()}
     server = None
+    before = None
+    browser_completed = False
+    instance = root / "Synthetic Space"
     try:
-        prepared = subprocess.run([str(runtime), "-c", PREPARE, str(root)], check=False,
+        prepared = subprocess.run(candidate_command(runtime, core, PREPARE, root), check=False,
                                   capture_output=True, text=True, timeout=180)
         (work / "native.json").write_text(prepared.stdout, encoding="utf-8")
         (work / "preparation.log").write_text(prepared.stderr, encoding="utf-8")
         prepared.check_returncode()
         fixture = json.loads(prepared.stdout)
-        paths = [root / "Synthetic Space" / name
-                 for name in ("provelume.yml", "instance-manifest.json")]
-        for directory in ("knowledge", "originals"):
-            paths.extend(path for path in (root / "Synthetic Space" / directory).rglob("*")
-                         if path.is_file())
-        before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+        before = canonical_manifest(instance)
         with socket.socket() as selected:
             selected.bind(("127.0.0.1", 0))
             port = selected.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         with (work / "server.log").open("x", encoding="utf-8") as log:
-            server = subprocess.Popen([str(runtime), "-c", SERVE, str(root), str(port)],
+            server = subprocess.Popen(candidate_command(runtime, core, SERVE, root, port),
                                       stdout=log, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 20
             while True:
@@ -109,7 +167,7 @@ def main():
                 context.route("**/*", route)
                 page = context.new_page()
                 for mode in ("current", "preview"):
-                    subprocess.run([str(runtime), "-c", MODE, str(root), mode], check=True,
+                    subprocess.run(candidate_command(runtime, core, MODE, root, mode), check=True,
                                    capture_output=True, timeout=15)
                     for language in ("en", "it", "de", "es", "fr", "pt", "ro"):
                         for width in (1280, 320):
@@ -147,12 +205,7 @@ def main():
                             except Exception as error:
                                 cell.update(result="FAIL", error=type(error).__name__)
                 browser.close()
-        report["canonical_unchanged"] = all(
-            path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == before[str(path)]
-            for path in paths)
-        report["result"] = ("PASS" if len(report["cells"]) == 28 and all(
-            row["result"] == "PASS" for row in report["cells"])
-            and not report["external_requests"] and report["canonical_unchanged"] else "FAIL")
+        browser_completed = True
     finally:
         if server is not None:
             server.terminate()
@@ -161,6 +214,14 @@ def main():
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=5)
+        if before is not None:
+            try:
+                report["canonical_unchanged"] = canonical_manifest(instance) == before
+            except OSError:
+                report["canonical_unchanged"] = False
+            report["result"] = ("PASS" if browser_completed and len(report["cells"]) == 28 and all(
+                row["result"] == "PASS" for row in report["cells"])
+                and not report["external_requests"] and report["canonical_unchanged"] else "FAIL")
         (work / "browser.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0 if report["result"] == "PASS" else 2
 
