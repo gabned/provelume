@@ -2,9 +2,14 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0
 
 # Development dependencies come from native project metadata and its reviewed
 # build-input lock. No product source or operator credential enters this build.
-RUN apt-get update --snapshot 20260928T000000Z \
+# APT also requests live indexes when its source URIs point to the ordinary mirrors.
+RUN snapshot=20260928T000000Z \
+    && sources=/etc/apt/sources.list.d/ubuntu.sources \
+    && sed -i.bak "s#^URIs: .*#URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}/#" "$sources" \
+    && apt-get update --snapshot "$snapshot" \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       --snapshot 20260928T000000Z python3 python3-venv nodejs \
+       python3 python3-venv nodejs \
+    && mv "${sources}.bak" "$sources" \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml /native/pyproject.toml
 COPY build-lock/ubuntu-py312-x86_64.requirements.txt /native/build-requirements.txt
