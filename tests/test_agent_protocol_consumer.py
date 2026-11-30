@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import urllib.error
 import urllib.request
 from copy import deepcopy
 from datetime import UTC
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -389,33 +391,21 @@ elif __name__ == "__main__":
     print("Native Agent Protocol dependency and engine conformance: PASS")
 
 
-def create_legacy_base_case(tmp_path, *, production=False):
-    """A real synthetic normal merge, with immutable birth and live base anchors."""
-    import importlib.util
+def legacy_git(repo, *args, value=None):
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=value,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
 
-    spec = importlib.util.spec_from_file_location(
-        "base_adapter", ROOT / "tools/agent_protocol_v2.py"
-    )
-    adapter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(adapter)
-    native_spec = importlib.util.spec_from_file_location(
-        "birth_native", ROOT / "tools/agent_protocol.py"
-    )
-    native = importlib.util.module_from_spec(native_spec)
-    native_spec.loader.exec_module(native)
-    repo = tmp_path / "repository"
+
+def build_legacy_history(repo, changed_name):
+    """Build the real synthetic birth, advance, candidate and unreferenced test merge."""
     repo.mkdir()
-
-    def git(*args, value=None):
-        result = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            input=value,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
-
+    git = partial(legacy_git, repo)
     git("init", "-b", "main")
     git("config", "user.name", "Synthetic")
     git("config", "user.email", "synthetic@example.invalid")
@@ -429,15 +419,57 @@ def create_legacy_base_case(tmp_path, *, production=False):
     git("commit", "-m", "synthetic birth base")
     original = git("rev-parse", "HEAD")
     git("checkout", "-b", "work")
-    workstream_class = "PRODUCT" if production else "PROTOCOL"
-    policy = "REPOSITORY_POLICY" if production else "NO_PRODUCTION"
-    changed_name = "core/synthetic.txt" if production else "tests/test_agent_protocol_consumer.py"
     changed = repo / changed_name
     changed.parent.mkdir()
     changed.write_text("# synthetic candidate\n")
     git("add", ".")
     git("commit", "-m", "synthetic binding basis")
     basis = git("rev-parse", "HEAD")
+    git("checkout", "main")
+    (repo / "marker").write_text("accepted upstream\n")
+    git("add", ".")
+    git("commit", "-m", "synthetic accepted advance")
+    base = git("rev-parse", "HEAD")
+    git("checkout", "work")
+    git("merge", "--no-ff", "--no-edit", "main")
+    head = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    merge = git("commit-tree", tree, "-p", base, "-p", head, value="synthetic test merge\n")
+    return original, basis, base, head, tree, merge
+
+
+@pytest.fixture(scope="module")
+def legacy_history_template(tmp_path_factory):
+    @cache
+    def template(changed_name):
+        repo = tmp_path_factory.mktemp("legacy-history") / "repository"
+        return repo, build_legacy_history(repo, changed_name)
+
+    return template
+
+
+def create_legacy_base_case(tmp_path, *, production=False, history_template=None):
+    spec = importlib.util.spec_from_file_location(
+        "base_adapter", ROOT / "tools/agent_protocol_v2.py"
+    )
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    native_spec = importlib.util.spec_from_file_location(
+        "birth_native", ROOT / "tools/agent_protocol.py"
+    )
+    native = importlib.util.module_from_spec(native_spec)
+    native_spec.loader.exec_module(native)
+    workstream_class = "PRODUCT" if production else "PROTOCOL"
+    policy = "REPOSITORY_POLICY" if production else "NO_PRODUCTION"
+    changed_name = "core/synthetic.txt" if production else "tests/test_agent_protocol_consumer.py"
+    repo = tmp_path / "repository"
+    if history_template is None:
+        history = build_legacy_history(repo, changed_name)
+    else:
+        source, history = history_template(changed_name)
+        # Keep the unreferenced test merge and isolate each case's config, index, refs and objects.
+        shutil.copytree(source, repo)
+    original, basis, base, head, tree, merge = history
     contract = {
         "schema": "agent-policy-contract/v1",
         "repository": adapter.REPOSITORY,
@@ -463,16 +495,6 @@ def create_legacy_base_case(tmp_path, *, production=False):
         trusted_contract=adapter.digest(contract),
         production_authority=authority,
     )
-    git("checkout", "main")
-    (repo / "marker").write_text("accepted upstream\n")
-    git("add", ".")
-    git("commit", "-m", "synthetic accepted advance")
-    base = git("rev-parse", "HEAD")
-    git("checkout", "work")
-    git("merge", "--no-ff", "--no-edit", "main")
-    head = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
-    merge = git("commit-tree", tree, "-p", base, "-p", head, value="synthetic test merge\n")
     repository = {"id": adapter.REPOSITORY_ID, "full_name": adapter.REPOSITORY}
     observations = {
         "schema": "provelume-base-observations/v1",
@@ -553,7 +575,7 @@ def create_legacy_base_case(tmp_path, *, production=False):
         "adapter": adapter,
         "native": native,
         "repository_path": repo,
-        "git": git,
+        "git": partial(legacy_git, repo),
         "snapshot": snapshot,
         "binding": binding,
         "effects": effects,
@@ -565,8 +587,12 @@ def create_legacy_base_case(tmp_path, *, production=False):
 
 
 @pytest.fixture
-def legacy_base_case(tmp_path, request):
-    return create_legacy_base_case(tmp_path, production=getattr(request, "param", False))
+def legacy_base_case(tmp_path, request, legacy_history_template):
+    return create_legacy_base_case(
+        tmp_path,
+        production=getattr(request, "param", False),
+        history_template=legacy_history_template,
+    )
 
 
 def base_preflight(case):
