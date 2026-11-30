@@ -405,16 +405,17 @@ class InstanceStore:
         return self._read_json(path)
 
     def list_canonical(self, kind: str) -> list[dict[str, Any]]:
-        directory = native_path(self.paths.canonical_dir(kind))
-        if not directory.exists():
+        directory = self.paths.canonical_dir(kind)
+        directory_io = native_path(directory)
+        if not directory_io.exists():
             return []
         if kind in OBJECT_CANONICAL_KINDS:
             from .knowledge_object_store import MAX_OBJECT_RECORDS
 
-            if directory.is_symlink() or directory.is_junction():
+            if directory_io.is_symlink() or directory_io.is_junction():
                 raise ValueError("canonical object directories cannot traverse links")
             result = []
-            for path in sorted(directory.iterdir()):
+            for path in sorted(directory_io.iterdir()):
                 if (
                     not path.is_file()
                     or path.suffix != ".json"
@@ -423,7 +424,10 @@ class InstanceStore:
                     raise ValueError("invalid canonical object directory entry")
                 result.append(self.read_canonical(kind, path.stem))
             return result
-        return [self._read_json(path) for path in sorted(directory.glob("*.json"))]
+        return [
+            self._read_json(directory / path.name)
+            for path in sorted(directory_io.glob("*.json"))
+        ]
 
     def write_source(self, source: Source) -> None:
         self.write_canonical("sources", source)

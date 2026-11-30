@@ -12,6 +12,31 @@ from provelume.personal_qualification import _canonical
 from scripts.qualify_concordia_personal_browser import candidate_command, canonical_manifest
 
 
+@pytest.mark.parametrize("observer", [_canonical, canonical_manifest], ids=["personal", "browser"])
+@pytest.mark.parametrize("name", [
+    "provelume.yml", "instance-manifest.json", "knowledge", "originals", "originals/one",
+])
+def test_manifest_observes_exact_filename_spelling(tmp_path, observer, name):
+    for filename in ("provelume.yml", "instance-manifest.json"):
+        (tmp_path / filename).write_bytes(b"fixture")
+    for directory in ("knowledge", "originals"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "originals" / "one").write_bytes(b"unchanged")
+    before = observer(tmp_path)
+
+    original = tmp_path / name
+    renamed = original.with_name(original.name.upper())
+    intermediate = original.with_name("temporary-name")
+    original.rename(intermediate).rename(renamed)
+    if original.parent == tmp_path:
+        with pytest.raises(OSError):
+            observer(tmp_path)
+    else:
+        assert observer(tmp_path) != before
+    renamed.rename(intermediate).rename(original)
+    assert observer(tmp_path) == before
+
+
 def test_browser_inventory_observes_the_full_set_of_canonical_files(tmp_path, monkeypatch):
     for name in ("provelume.yml", "instance-manifest.json"):
         (tmp_path / name).write_bytes(b"fixture")
@@ -39,7 +64,7 @@ def test_browser_inventory_observes_the_full_set_of_canonical_files(tmp_path, mo
     for content in (b"initial synthetic bytes", b"changed synthetic bytes"):
         leaf.write_bytes(content)
         digest = hashlib.sha256(content)
-        assert canonical_manifest(tmp_path)[relative] == digest.digest()
+        assert canonical_manifest(tmp_path)[relative.as_posix()] == digest.digest()
         assert _canonical(tmp_path)[relative.as_posix()] == digest.hexdigest()
     leaf.unlink()
     assert canonical_manifest(tmp_path) == before

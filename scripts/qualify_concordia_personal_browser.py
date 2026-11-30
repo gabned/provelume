@@ -81,9 +81,13 @@ def canonical_manifest(root):
                 or (expected is not None and expected != kind)):
             raise OSError(f"Unexpected canonical entry: {path.relative_to(root)}")
         if path == root:
-            for name in ("provelume.yml", "instance-manifest.json"):
-                pending.append((root / name, stat.S_IFREG))
-            pending.extend((root / name, stat.S_IFDIR) for name in ("knowledge", "originals"))
+            required = {"provelume.yml": stat.S_IFREG, "instance-manifest.json": stat.S_IFREG,
+                        "knowledge": stat.S_IFDIR, "originals": stat.S_IFDIR}
+            names = {child.name for child in root.iterdir()
+                     if os.path.normcase(child.name) in required}
+            if names != required.keys():
+                raise OSError("Missing or misspelled canonical root entry")
+            pending.extend((root / name, kind) for name, kind in required.items())
         elif kind == stat.S_IFDIR:
             pending.extend((child, None) for child in path.iterdir())
         else:
@@ -92,7 +96,7 @@ def canonical_manifest(root):
                 raise OSError(f"Ambiguous canonical filename: {relative}")
             with path.open("rb") as source:
                 manifest[relative] = hashlib.file_digest(source, "sha256").digest()
-    return manifest
+    return {relative.as_posix(): digest for relative, digest in manifest.items()}
 
 
 def main():

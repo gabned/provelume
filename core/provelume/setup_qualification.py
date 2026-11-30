@@ -7,10 +7,11 @@ manual OCR command, a release gate substitute or a Windows 25H2 human result.
 import asyncio
 import hashlib
 import time
+from contextlib import ExitStack
 from importlib.resources import files
 from pathlib import Path
 
-from .maintenance_local_files import prepare_local_directory
+from .maintenance_local_files import MaintenanceTargetError, prepare_local_directory
 from .review_effects import ReviewUnavailable
 from .service import ProvelumeInstance
 from .setup_coordinator import SetupCoordinator
@@ -28,7 +29,13 @@ def qualify_setup(root, *, retention, ocr_required=True, languages=None, kit=Non
         raise ReviewUnavailable("Select the exact kit and its independently verified fingerprint")
     if root.exists() or root.is_symlink():
         raise ReviewUnavailable("Setup qualification requires a new synthetic target")
-    with prepare_local_directory(root, create=True) as (owned, _binding):
+    with ExitStack() as stack:
+        try:
+            owned, _binding = stack.enter_context(prepare_local_directory(root, require_new=True))
+        except MaintenanceTargetError as exc:
+            if exc.code != "target_exists":
+                raise
+            raise ReviewUnavailable("Setup qualification requires a new synthetic target") from exc
         instance = ProvelumeInstance.initialise(owned / "Synthetic Space")
         settings = ShellSettingsManager(owned / "launcher.json", default_settings())
         coordinator = SetupCoordinator(instance, settings)
