@@ -139,6 +139,26 @@ def _fault(worker, temporary, kind):
                 process.wait(5)
 
 
+def _personal_trials(command, root, *, kit=None, kit_sha256=None):
+    ready = kit is not None
+    ocr_args = ("--ocr-ready", "--kit", kit, "--expected-sha256", kit_sha256) if ready else ()
+    target_prefix = "Personal " if ready else "Personal deferred "
+    trials = []
+    for mode in ("keep", "transit"):
+        result = command("personal-qualify", root / (target_prefix + mode),
+                         "--retention", mode, *ocr_args)
+        setup = result["setup"]
+        assert result["result"] == "PASS" and result["backup_restore"] == "PASS"
+        assert result["ai"] == "OFF_UNCHANGED" and result["canonical"] == "UNCHANGED"
+        assert result["ocr"] == ("AUTOMATIC_PASS" if ready else "DEFERRED_NOT_RUN")
+        assert setup["result"] == "PASS" and setup["retention"] == mode
+        assert setup["ocr_required"] is ready and setup["selected_settings_readback"]
+        assert (setup["kit_preparation"] is not None) == ready
+        assert setup["future_native"]["input_retained"] is (mode == "keep")
+        trials.append(result)
+    return trials
+
+
 def qualify(executable, kit, root, output, build_report, installer):
     if sys.platform != "win32":
         raise ValueError("Native disposable Windows runner required")
@@ -240,6 +260,8 @@ def qualify(executable, kit, root, output, build_report, installer):
                 timeout=30,
             )
         assert command("ocr-capability", instance.root)["state"] == "disabled"
+        deferred_trials = _personal_trials(command, root)
+        assert not current.exists()
         imported = command("kit-import", kit, "--expected-sha256", identity["sha256"])
         assert imported["ocr_enablement_changed"] is False
         assert command("ocr-capability", instance.root)["state"] == "disabled"
@@ -310,10 +332,8 @@ def qualify(executable, kit, root, output, build_report, installer):
         faults = [_fault(current / WORKER, temporary, kind) for kind in ("cancel", "timeout")]
         assert _snapshot(instance) == before
         assert not list(instance.ocr.temporary_root.iterdir())
-        setup_trials = [command("setup-qualify", root / ("Setup " + mode),
-                                "--retention", mode, "--kit", kit,
-                                "--expected-sha256", identity["sha256"])
-                        for mode in ("keep", "transit")]
+        personal_trials = _personal_trials(command, root, kit=kit, kit_sha256=identity["sha256"])
+        setup_trials = [result["setup"] for result in personal_trials]
         assert all(result["result"] == "PASS" and len(result["documents"]) == 2
                    and result["selected_settings_readback"] for result in setup_trials)
         instance.configure_ocr(replace(instance.ocr.configured_settings(), mode="disabled"))
@@ -335,6 +355,8 @@ def qualify(executable, kit, root, output, build_report, installer):
             "missing_components": negatives,
             "faults": faults,
             "s07_setup_trials": setup_trials,
+            "s09_personal_trials": personal_trials,
+            "s09_personal_ocr_deferred_trials": deferred_trials,
             "originals_and_canonical": "UNCHANGED",
             "path": "EMPTY_FOR_INSTALLED_COMMANDS",
             "external_python_required": False,

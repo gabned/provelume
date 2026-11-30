@@ -14,6 +14,7 @@ from .instance_lifecycle import InstanceLifecycleManager
 from .maintenance_local_files import open_local_directory, open_local_file, write_local_bytes
 from .ocr_contract import OcrContractError, ocr_settings_from_config, require_ocr_available
 from .operations import OperationLedger
+from .paths import native_path
 from .review_decisions import checked_path, read_json
 from .review_effects import ReviewConflict, ReviewDenied, ReviewUnavailable
 from .scheduler_model import idempotency_digest, schedule_payload
@@ -338,7 +339,8 @@ class SetupTrials:
 
     def probe_history(self, op_id):
         permit = self.authority.read(op_id, current=False)
-        root = checked_path(self.store, f"{ROOT}/probes/{operation_id(op_id)}")
+        relative = f"{ROOT}/probes/{operation_id(op_id)}"
+        root = native_path(checked_path(self.store, relative))
         if not root.exists():
             return []
         paths = sorted(root.iterdir())
@@ -348,7 +350,7 @@ class SetupTrials:
         for sequence, path in enumerate(paths, 1):
             if path.name != f"{sequence:04d}.json":
                 raise ReviewUnavailable("The trial consultation history is incomplete")
-            value = read_record(self.store, path.relative_to(self.store.paths.root).as_posix())
+            value = read_record(self.store, f"{relative}/{path.name}")
             _validate_probe_record(self.store, value, permit)
             if value["sequence"] != sequence or value["previous_sha256"] != previous:
                 raise ReviewUnavailable("The trial consultation history changed")
@@ -566,7 +568,7 @@ def setup_trial_findings(store):
     """Recognize bounded durable roots before any trial state is operational."""
     findings = []
     try:
-        root = checked_path(store, ROOT)
+        root = native_path(checked_path(store, ROOT))
         if not root.exists():
             return findings
         allowed = {"permits", "submissions", "requests", "children", "inbox", "probes",
@@ -594,7 +596,7 @@ def setup_trial_findings(store):
                     continue
                 if path.suffix != ".json":
                     raise ReviewUnavailable("Unknown trial history entry")
-                relative = path.relative_to(store.paths.root).as_posix()
+                relative = f"{ROOT}/{path.relative_to(root).as_posix()}"
                 if len(parts) > 3:
                     raise ReviewUnavailable("Trial history exceeds its directory bound")
                 total_bytes += path.stat().st_size
