@@ -136,9 +136,10 @@ class ProductivityConnectors:
                 current = credentials.resolve(identity["id"], capability).validate(
                     identity["id"], capability)
                 require(current.revision_sha256 == authorization.revision_sha256, "stale")
-            page = adapter.read_page(identity=deepcopy(identity), source=deepcopy(source),
-                                     cursor=cursor, credential=deepcopy(
-                                         current.payload) if authorization else None).validate()
+            page = adapter.read_page(
+                identity=deepcopy(identity), source=deepcopy(source), cursor=cursor,
+                credential=deepcopy(current.payload) if authorization else None,
+            ).validate(capability=admitted["capability"])
             require(not cancelled(), "cancelled")
             require(time.monotonic() < deadline, "deadline")
             require(self.authority(source_id, capability, scheduled=scheduled) == admitted, "stale")

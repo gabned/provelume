@@ -264,3 +264,80 @@ def test_cli_observation_and_revision_bound_consent_use_real_policy(core, capsys
     assert json.loads(capsys.readouterr().out)["policy"]["revision"] == 1
     assert cli.main([*arguments, "--confirm"]) == 2
     assert json.loads(capsys.readouterr().out)["error"] == "productivity_policy_unavailable"
+
+
+def calendar_event(remote_id):
+    return {**item(remote_id), "kind": "calendar_event", "state": "confirmed", "due": None,
+            "starts": {"kind": "date", "value": "2026-11-07", "time_zone": None},
+            "ends": {"kind": "date", "value": "2026-11-08", "time_zone": None}}
+
+
+@pytest.mark.parametrize("capability", ["task_read", "calendar_read"])
+def test_page_kinds_follow_the_requested_read_capability(capability):
+    task, event = item("task-one"), calendar_event("event-one")
+    allowed, other = (task, event) if capability == "task_read" else (event, task)
+    empty = ReadPage((), checkpoint="done")
+    valid = ReadPage((allowed,))
+    assert empty.validate(capability=capability) is empty
+    assert valid.validate(capability=capability) is valid
+
+    mixed = ReadPage((allowed, other), checkpoint="done")
+    original = deepcopy(mixed)
+    assert mixed.validate() is mixed
+    with pytest.raises(ProductivityError):
+        mixed.validate(capability=capability)
+    assert mixed == original
+
+
+@pytest.mark.parametrize("field", ["next_cursor", "checkpoint"])
+def test_page_tokens_accept_exactly_8192_utf8_bytes(field):
+    token = "\u00e9" * 4096
+    assert len(token.encode("utf-8")) == 8192
+    page = ReadPage((), **{field: token})
+    assert page.validate() is page
+    assert getattr(page, field) == token
+
+
+@pytest.mark.parametrize("field", ["next_cursor", "checkpoint"])
+@pytest.mark.parametrize("token", [
+    pytest.param("\u00e9" * 4096 + "x", id="8193-utf8-bytes"),
+    pytest.param("\ud800", id="unencodable"),
+])
+def test_invalid_page_tokens_raise_productivity_error(field, token):
+    with pytest.raises(ProductivityError):
+        ReadPage((), **{field: token}).validate()
+
+
+@pytest.mark.parametrize("final_kind", ["calendar_event", "task"])
+def test_calendar_preview_accepts_or_refuses_the_whole_session(core, final_kind):
+    instance, manager, identities, _sources = core
+    source = instance.connectors.add_source(
+        identities[0]["id"], name="Calendar", source_kind="calendar",
+        external_id="synthetic-calendar")["id"]
+    policy = manager.consent(source, capabilities=["calendar_read"], mode="manual",
+                             expected_revision=0, confirmed=True)
+    authority = manager.authority(source, "calendar_read")["sha256"]
+    before = instance.store.knowledge_fingerprint()
+    first = calendar_event("first")
+    last = calendar_event("last") if final_kind == "calendar_event" else item("last")
+    pages = {None: ReadPage((first,), next_cursor="next"),
+             "next": ReadPage((last,), checkpoint="sync-complete")}
+    cursors = []
+
+    class Pages:
+        def read_page(self, *, cursor, credential, **_request):
+            assert credential is None
+            cursors.append(cursor)
+            return pages[cursor]
+
+    if final_kind == "calendar_event":
+        result = manager.preview(source, "calendar_read", Pages(), expected_authority=authority)
+        assert result["items"] == [first, last]
+        assert result["checkpoint"] == "sync-complete"
+        assert not result["cursor_advanced"] and not result["canonical_mutation"]
+    else:
+        with pytest.raises(ProductivityError):
+            manager.preview(source, "calendar_read", Pages(), expected_authority=authority)
+    assert cursors == [None, "next"]
+    assert manager.policy(source) == policy
+    assert instance.store.knowledge_fingerprint() == before
