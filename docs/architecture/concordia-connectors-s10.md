@@ -13,6 +13,8 @@ network or vault access. `productivity-consent` requires the displayed revision,
 explicit confirmation, Source-compatible capabilities and disabled/manual/scheduled
 mode. Each immutable revision retains its predecessor digest. Missing, corrupt,
 linked or discontinuous policy histories fail closed; GET never repairs them.
+A Source can still be disabled when its policy history reaches the revision limit.
+An existing history that exhausted the limit while active can record one final revocation.
 There is no shared account cursor or implicit grant to another Source.
 
 Admission binds the actual Instance network policy, canonical definition, identity,
@@ -27,10 +29,13 @@ resolver is a trusted device-external host seam; no plugin code is loaded from
 connector manifests, no plaintext secret fallback is introduced, and no provider
 credential is accepted through the new CLI.
 
-`ReadPage` has at most 200 mapped items / 2 MiB, bounded opaque continuation and
-terminal checkpoint tokens, and no simultaneous continuation/checkpoint. A read
-session has at most 50 pages, 5,000 items, 8 MiB and a 60-second wall deadline;
-the concrete transport must also enforce its per-request deadline. Cursor cycles,
+`ReadPage` has at most 200 mapped items / 2 MiB. A task read admits only task
+records and a calendar read admits only calendar events. Empty pages are valid.
+Opaque continuation and terminal checkpoint tokens each have a limit of 8,192
+UTF-8 bytes. A page may carry one of the two token types.
+A read session has at most 50 pages, 5,000 items, 8 MiB and a 60-second deadline
+from entry through construction of the final result. The concrete transport must
+also enforce its per-request deadline. Cursor cycles,
 duplicates, cancellation, incomplete pagination, unsupported mappings and changed
 authority return a closed failure with no partial success or cursor advancement.
 Previews never mutate canonical data or persist a new sync checkpoint. Concrete
