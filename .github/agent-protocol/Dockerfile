@@ -8,7 +8,7 @@ RUN snapshot=20260928T000000Z \
     && sed -i.bak "s#^URIs: .*#URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}/#" "$sources" \
     && apt-get update --snapshot "$snapshot" \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       --snapshot "$snapshot" python3 python3-venv nodejs \
+       python3 python3-venv nodejs \
     && mv "${sources}.bak" "$sources" \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml /native/pyproject.toml
