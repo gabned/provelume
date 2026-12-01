@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import re
 import sys
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep
@@ -20,6 +22,55 @@ class GoogleCredentialError(ValueError):
 _SLOT = re.compile(r"google_[a-z0-9_]{1,160}\Z")
 MAX_SECRET_BYTES = 16 * 1024
 _INJECTED_GRANT_LOCK = Lock()
+_OBSERVED_GRANT = ContextVar("google_observed_grant", default=None)
+
+
+def _grant_digest(record):
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).digest()
+
+
+class _ObservedGrant:
+    """Version of the last device grant actually used by this operation."""
+
+    def __init__(self):
+        self.vault = None
+
+    @contextmanager
+    def if_current(self):
+        if self.vault is None:
+            # A legacy external reference or adapter can authorize without this vault.
+            yield True
+            return
+        if callable(getattr(self.vault, "replace_if_unchanged", None)):
+            hold = getattr(self.vault, "_hold_grants", None)
+            if not callable(hold):
+                # A custom CAS backend must expose the same guard for a dependent write.
+                yield False
+                return
+            guard = hold()
+        else:
+            guard = _INJECTED_GRANT_LOCK
+        with guard:
+            yield _grant_digest(self.vault.read(self.slot)) == self.digest
+
+
+@contextmanager
+def observe_google_grant():
+    observation = _ObservedGrant()
+    token = _OBSERVED_GRANT.set(observation)
+    try:
+        yield observation
+    finally:
+        _OBSERVED_GRANT.reset(token)
+
+
+def note_google_grant(vault, slot, record):
+    observation = _OBSERVED_GRANT.get()
+    if observation is not None:
+        observation.vault = vault
+        observation.slot = slot
+        observation.digest = _grant_digest(record)
 
 
 def _is_grant(slot: str) -> bool:

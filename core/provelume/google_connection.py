@@ -17,7 +17,12 @@ from .google_contract import (
     GoogleAuthorizationError,
     normalise_capability,
 )
-from .google_credentials import GoogleCredentialError, GoogleCredentialVault, delete_google_grant
+from .google_credentials import (
+    GoogleCredentialError,
+    GoogleCredentialVault,
+    delete_google_grant,
+    observe_google_grant,
+)
 from .google_oauth import (
     REVOCATION_ENDPOINT,
     GoogleConnectionError,
@@ -311,39 +316,45 @@ class GoogleConnectionManager:
             self._discard_provisional(instance_id)
         return {"status": "google_consent_cancelled", "cancelled": count}
 
-    def _mark_expired_if_current(self, instance_id, selected, reference):
+    def _mark_expired_if_current(self, instance_id, selected, reference, revision, observation):
         with InstanceLifecycleManager(self.store)._hold(purpose="google-authorization-expired"):
-            record = self.sources._instance_record(instance_id)
-            if (
-                record["capabilities"][selected]["authorization_status"] == "authorized"
-                and self._owned_reference(instance_id, selected, record=record) == reference
-            ):
-                self.sources.mark_reauthorization_required(
-                    instance_id, selected, code="google_authorization_expired"
-                )
+            try:
+                if self._owned_reference(instance_id, selected) == reference:
+                    with observation.if_current() as current:
+                        if current:
+                            self.sources.mark_reauthorization_required(
+                                instance_id, selected, code="google_authorization_expired",
+                                expected_revision=revision,
+                            )
+            except GoogleCredentialError:
+                # The original failure stands; an unverified grant must not be disabled.
+                return
 
     def test(self, instance_id, capability):
         selected = normalise_capability(capability)
         self._network(instance_id)
         with InstanceLifecycleManager(self.store)._hold(purpose="google-test-grant"):
             record = self.sources._instance_record(instance_id)
-            self.sources.capability_record(instance_id, selected)
+            revision = self.sources.capability_record(instance_id, selected)["revision"]
             reference = self._owned_reference(instance_id, selected, record=record)
         if reference is None or not reference["name"].startswith("google_grant_"):
             raise GoogleConnectionError("google_legacy_connection")
         try:
-            token = resolve_google_credential(
-                reference, vault=self.vault, transport=self.transport
-            )
+            with observe_google_grant() as observation:
+                token = resolve_google_credential(
+                    reference, vault=self.vault, transport=self.transport
+                )
             binding = account_binding(self.transport, selected, token, instance_id)
             if not hmac.compare_digest(binding, record.get("account_binding_sha256", "")):
                 raise GoogleConnectionError("google_account_mismatch")
         except GoogleConnectionError as exc:
             if exc.code in {"google_reconnect_required", "google_account_mismatch"}:
-                self._mark_expired_if_current(instance_id, selected, reference)
+                self._mark_expired_if_current(
+                    instance_id, selected, reference, revision, observation
+                )
             raise
         except GoogleAuthorizationError:
-            self._mark_expired_if_current(instance_id, selected, reference)
+            self._mark_expired_if_current(instance_id, selected, reference, revision, observation)
             raise GoogleConnectionError("google_reconnect_required") from None
         except GoogleAdapterError as exc:
             if (exc.code == "google_input_changed"

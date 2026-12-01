@@ -1792,6 +1792,7 @@ class SchedulerCoordinator:
             )
         if job["job_kind"] == "google.intake":
             from .google_contract import GoogleContractError
+            from .google_credentials import GoogleCredentialError, observe_google_grant
             from .google_jobs import GoogleJobManager
 
             lease_token = str(job["lease"]["token"])
@@ -1816,7 +1817,8 @@ class SchedulerCoordinator:
             manager_factory = getattr(self, "_google_manager_factory", GoogleJobManager)
             manager = manager_factory(self.store)
             try:
-                progress = manager.execute(job, checkpoint=checkpoint)
+                with observe_google_grant() as observation:
+                    progress = manager.execute(job, checkpoint=checkpoint)
             except GoogleContractError as exc:
                 source_id = str(job["scope"]["id"])
                 if exc.code in {
@@ -1825,12 +1827,19 @@ class SchedulerCoordinator:
                 }:
                     try:
                         source = manager.sources.source_record(source_id)
-                        manager.sources.mark_reauthorization_required(
-                            str(source["connector_instance_id"]),
-                            str(source["capability"]),
-                            code=exc.code,
+                        # A completed page can legitimately change Source health and cursor.
+                        request = manager._read_job_request(job)
+                        same_capability = (
+                            request.get("connector_instance_id") == source["connector_instance_id"]
+                            and request.get("capability") == source["capability"]
                         )
-                    except GoogleContractError:
+                        with observation.if_current() as current:
+                            if same_capability and current:
+                                manager.sources.mark_reauthorization_required(
+                                    str(source["connector_instance_id"]), str(source["capability"]),
+                                    code=exc.code, expected_revision=request["capability_revision"],
+                                )
+                    except (GoogleContractError, GoogleCredentialError):
                         pass
                     error_class = "manual_intervention"
                 elif exc.code == "google_cursor_invalidated":

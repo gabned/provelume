@@ -266,6 +266,17 @@ class GoogleJobManager:
             },
         }
 
+    def _read_job_request(self, job: Mapping[str, Any]) -> dict[str, Any]:
+        job_id = str(job["id"])
+        request = self._read_json(self.requests / f"{job_id}.json")
+        if (
+            request.get("job_id") != job_id
+            or request.get("source_id") != str(job["scope"]["id"])
+            or type(request.get("capability_revision")) is not int
+        ):
+            raise GoogleContractError("google_input_changed", "Google intake request changed")
+        return request
+
     def _request_for_job(self, job: Mapping[str, Any]) -> dict[str, Any]:
         job_id = str(job["id"])
         source_id = str(job["scope"]["id"])
@@ -276,12 +287,10 @@ class GoogleJobManager:
                     "google_internal_error", "Google intake request is missing"
                 )
             self._write_immutable(path, self._request_record(job_id, source_id, GoogleLimits()))
-        request = self._read_json(path)
+        request = self._read_job_request(job)
         current = self.sources.configuration_fingerprints(source_id)
         if (
-            request.get("job_id") != job_id
-            or request.get("source_id") != source_id
-            or request.get("source_fingerprint") != current["source"]
+            request.get("source_fingerprint") != current["source"]
             or request.get("capability_fingerprint") != current["capability"]
             or request.get("capability_revision") != current["capability_revision"]
             or request.get("cursor_revision") != current["cursor_revision"]

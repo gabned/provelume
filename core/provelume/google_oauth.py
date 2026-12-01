@@ -25,6 +25,7 @@ from .google_credentials import (
     GoogleCredentialError,
     GoogleCredentialVault,
     delete_google_grant,
+    note_google_grant,
     replace_google_grant,
     write_google_grant,
 )
@@ -256,6 +257,7 @@ def resolve_google_credential(reference, *, vault=None, transport=None, before_r
     try:
         with _REFRESH_LOCK:
             record = vault.read(slot)
+            note_google_grant(vault, slot, record)
             if record is None:
                 raise GoogleAuthorizationError(expired=True)
             if time.time() + 60 < record["expires_at"]:
@@ -282,7 +284,9 @@ def resolve_google_credential(reference, *, vault=None, transport=None, before_r
                     "google_input_changed", "Google grant changed during refresh"
                 ) from exc
             else:
-                if replace_google_grant(vault, slot, record, {**record, **tokens}):
+                refreshed = {**record, **tokens}
+                if replace_google_grant(vault, slot, record, refreshed):
+                    note_google_grant(vault, slot, refreshed)
                     return tokens["access_token"]
             raise GoogleAdapterError(
                 "google_input_changed", "Google grant changed during refresh"
