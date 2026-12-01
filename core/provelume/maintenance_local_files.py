@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
+from provelume.paths import native_path
+
 
 class MaintenanceTargetError(ValueError):
     def __init__(self, code: str):
@@ -157,7 +159,7 @@ def _windows_open(path: Path, *, directory: bool, create: bool = False, lock: bo
     access = 0x1 if directory else 0xC0000000 if create or lock else 0x80000000
     share = 3 if directory or lock else 1  # Deny rename; archive reads also deny writers.
     handle = kernel.CreateFileW(
-        str(path),
+        str(native_path(path)),
         access,
         share,
         None,
@@ -255,7 +257,7 @@ def open_local_directory(value: Path | str):
             try:
                 binding = directory_binding(descriptor)
                 yield path, binding
-                current = os.stat(path, follow_symlinks=False)
+                current = os.stat(native_path(path), follow_symlinks=False)
                 opened = os.fstat(descriptor)
                 if (not stat.S_ISDIR(current.st_mode)
                         or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)):
@@ -271,13 +273,16 @@ def open_local_directory(value: Path | str):
 
 
 @contextmanager
-def prepare_local_directory(value: Path | str, *, create: bool = False, checkpoint=None):
+def prepare_local_directory(
+    value: Path | str, *, create: bool = False, require_new: bool = False, checkpoint=None
+):
     """Retain physical parents while making a first-run local directory chain.
 
     Existing entries are opened without following aliases before descending.
+    With require_new, create the final directory exclusively under its pinned parent.
     Empty directories left by an interrupted creation are not silently removed.
     """
-    if not create:
+    if not (create or require_new):
         with open_local_directory(value) as opened:
             yield opened
         return
@@ -290,23 +295,27 @@ def prepare_local_directory(value: Path | str, *, create: bool = False, checkpoi
                 checkpoint()
             current = current / name
             with pinned_parent(current) as (child, parent):
-                try:
-                    opened = stack.enter_context(open_local_directory(child))
-                except MaintenanceTargetError as exc:
-                    if exc.code != "target_missing":
-                        raise
-                    if checkpoint is not None:
-                        checkpoint()
+                exclusive = require_new and current == path
+                if not exclusive:
                     try:
-                        if os.name == "nt":
-                            child.mkdir(mode=0o700)
-                        else:
-                            os.mkdir(child.name, mode=0o700, dir_fd=parent)
-                    except FileExistsError:
-                        pass
-                    opened = stack.enter_context(open_local_directory(child))
+                        opened = stack.enter_context(open_local_directory(child))
+                        continue
+                    except MaintenanceTargetError as exc:
+                        if exc.code != "target_missing":
+                            raise
+                if checkpoint is not None:
+                    checkpoint()
+                try:
+                    if os.name == "nt":
+                        native_path(child).mkdir(mode=0o700)
+                    else:
+                        os.mkdir(child.name, mode=0o700, dir_fd=parent)
+                except FileExistsError as exc:
+                    if exclusive:
+                        raise MaintenanceTargetError("target_exists") from exc
+                opened = stack.enter_context(open_local_directory(child))
         if opened is None:
-            raise MaintenanceTargetError("target_unsafe")
+            raise MaintenanceTargetError("target_exists" if require_new else "target_unsafe")
         if checkpoint is not None:
             checkpoint()
         yield opened
@@ -351,6 +360,8 @@ def open_local_lock(value: Path | str):
 def write_local_bytes(value: Path | str, data: bytes, *, replace: bool = False) -> None:
     """Publish in a pinned parent; user exports never overwrite an existing entry."""
     with pinned_parent(value) as (path, parent):
+        if os.name == "nt":
+            path = native_path(path)
         temporary = ".maintenance-" + uuid4().hex + ".tmp"
         try:
             descriptor = (

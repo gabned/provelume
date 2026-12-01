@@ -43,7 +43,16 @@ def safe_instance_path(instance_root: Path, relative_ref: str) -> Path:
         candidate.relative_to(root)
     except ValueError as exc:
         raise UnsafePathError(f"path escapes instance root: {relative_ref!r}") from exc
-    return native_path(candidate) if os.name == "nt" and len(str(candidate)) >= 248 else candidate
+    return long_path_for_io(candidate)
+
+
+def long_path_for_io(path: Path) -> Path:
+    """Preserve short paths and use extended Win32 I/O from 248 UTF-16 code units."""
+    if os.name != "nt":
+        return path
+    value = str(path)
+    units = len(value) if value.isascii() else len(value.encode("utf-16-le", "surrogatepass")) // 2
+    return native_path(path) if units >= 248 else path
 
 
 def native_path(path: str | Path) -> Path:

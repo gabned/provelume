@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime
 from importlib.resources import files
+from time import monotonic
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
@@ -141,7 +142,7 @@ class GoogleCalendarAdapter:
         )
         return api._json(url, credential_reference=reference, limits=self.limits)
 
-    def read_page(self, *, identity, source, cursor, credential):
+    def read_page(self, *, identity, source, cursor, credential, check_active=lambda: None):
         del credential
         self.recheck()
         require(self._pages < self.limits.max_pages_per_run, "limit")
@@ -163,6 +164,7 @@ class GoogleCalendarAdapter:
             == instance_record.get("account_binding_sha256"),
             "authorization_required",
         )
+        check_active()
         self._active_token = resolve_google_credential(
             reference, vault=self.connection.vault, transport=self.connection.transport
         )
@@ -180,12 +182,14 @@ class GoogleCalendarAdapter:
             api = self.api or GoogleApiAdapter(
                 credential_resolver=lambda _reference: self._active_token
             )
+            check_active()
             raw, media_type = api._request(
                 url,
                 credential_reference=reference,
                 limits=self.limits,
                 maximum=self.limits.max_json_bytes,
             )
+            check_active()
             require(media_type == "application/json", "response")
             try:
 
@@ -206,6 +210,7 @@ class GoogleCalendarAdapter:
             if not zone and any(
                 "dateTime" in row.get("start", {}) for row in listing.get("items", [])
             ):
+                check_active()
                 zone = self._json(
                     ORIGIN + "/calendars/" + quote(selected, safe="") + "?fields=id,timeZone",
                     reference,
@@ -234,15 +239,15 @@ class GoogleCalendarAdapter:
 
 def execute_calendar_job(manager, job, request, *, checkpoint=None):
     """One bounded scheduler slice; continuation is distinct from Source completion."""
-    import time
     from dataclasses import replace
 
     from .google_connection import GoogleConnectionManager
-    from .productivity_connectors import ProductivityConnectors
+    from .productivity_connectors import MAX_READ_SECONDS, ProductivityConnectors
     from .productivity_generations import ProductivityGenerations
     from .productivity_intake import ProductivityIntake
     from .storage import utc_now
 
+    deadline = monotonic() + MAX_READ_SECONDS
     source_id, job_id = request["source_id"], job["id"]
     connection = getattr(manager, "calendar_connection", None) or GoogleConnectionManager(
         manager.store
@@ -270,15 +275,18 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
     adapter.sync_token = state["base_checkpoint"]
     progress = {"processed": 0, "skipped": 0, "errors": 0}
     manager._write_run(job_id, request, status="running", progress=progress)
-    deadline, total_bytes = time.monotonic() + 60, 0
+    total_bytes = 0
 
     def cancelled():
         return manager._cancel_requested(job_id)
 
+    def check_active():
+        require(not cancelled(), "cancelled")
+        require(monotonic() < deadline, "deadline")
+
     try:
         for _page in range(limits.max_pages_per_run):
-            require(not cancelled(), "cancelled")
-            require(time.monotonic() < deadline, "deadline")
+            check_active()
             if (
                 _page
                 and limits.max_items_per_run - progress["processed"] - progress["skipped"]
@@ -291,13 +299,15 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
             )
             identity = manager.store.read_canonical("connector-instances", authority["identity_id"])
             canonical_source = manager.store.read_canonical("sources", source_id)
+            check_active()
             page = adapter.read_page(
                 identity=identity,
                 source=canonical_source,
                 cursor=state["page_token"],
                 credential=None,
+                check_active=check_active,
             )
-            require(time.monotonic() < deadline, "deadline")
+            check_active()
             total_bytes += len(page.response or b"")
             require(total_bytes <= min(limits.max_total_bytes_per_run, 8 * 1024 * 1024), "limit")
             preview = host.page_preview(
@@ -308,6 +318,7 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
                 scheduled=scheduled,
             )
             generations.check_page(state, preview)
+            check_active()
             # The ordinary scheduler owns the outer Instance lifecycle barrier.
             result = intake.import_page_locked(
                 preview, cancelled=cancelled, recheck=adapter.recheck

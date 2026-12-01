@@ -20,6 +20,7 @@ from .ai_job_contract import (
     totals,
 )
 from .ai_provider import CallInputs, Failure, ProviderError, Transmission
+from .paths import long_path_for_io
 from .scheduler_control import ACTIVE_STATUSES
 from .scheduler_model import (
     TERMINAL_JOB_STATUSES,
@@ -160,8 +161,9 @@ class AiJobs:
             yield
 
     def _control(self):
-        check(not self.path.is_symlink(), "ai_job_invalid")
-        if not self.path.exists():
+        path = long_path_for_io(self.path)
+        check(not path.is_symlink(), "ai_job_invalid")
+        if not path.exists():
             return {
                 "schema_version": 1,
                 "instance_id": self.journal.instance_id,
@@ -170,8 +172,8 @@ class AiJobs:
                 "budget": None,
                 "revoked": [],
             }
-        check(self.path.is_file(), "ai_job_invalid")
-        value = self.journal._read_json(self.path)
+        check(path.is_file(), "ai_job_invalid")
+        value = self.journal._read_json(path)
         check(
             set(value)
             == {"schema_version", "instance_id", "mode", "generation", "budget", "revoked"}

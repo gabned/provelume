@@ -7,6 +7,7 @@ import re
 
 from .action_center_model import bounded_json, digest, json_bytes
 from .hierarchy_model import canonical_hierarchy_errors, classification_edge_id, classification_id
+from .paths import native_path
 from .review_decisions import (
     _object,
     assert_review_readable,
@@ -61,7 +62,7 @@ class _Inputs:
             raise ReviewUnavailable("Placement/routing evidence is invalid") from exc
 
     def inventory(self, relative, maximum):
-        directory = checked_path(self.store, relative)
+        directory = native_path(checked_path(self.store, relative))
         if not directory.exists():
             return {}
         if not directory.is_dir():

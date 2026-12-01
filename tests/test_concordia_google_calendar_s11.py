@@ -4,14 +4,17 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from test_concordia_connectors_s10 import item as task_item
 from test_google_connection import CLIENT, FakeGoogle, MemoryVault, connect
 
+from provelume import google_calendar, productivity_connectors
 from provelume.google_calendar import GoogleCalendarAdapter, map_calendar_event
 from provelume.google_connection import GoogleConnectionManager
 from provelume.google_contract import GoogleCursorInvalidated
 from provelume.google_credentials import GoogleCredentialError
 from provelume.google_oauth import PROFILE_ENDPOINTS
-from provelume.productivity_contract import ProductivityError
+from provelume.productivity_contract import ProductivityError, ReadPage
+from provelume.productivity_generations import ProductivityGenerations
 from provelume.productivity_intake import ProductivityIntake
 from provelume.service import ProvelumeInstance
 
@@ -274,6 +277,62 @@ def run_guided(instance, source_id, key):
     queued = instance.google.queue(source_id, request_key=key, guided=True)
     result = instance.run_google_job(queued["job"]["id"])
     return result, instance.get_google_job(queued["job"]["id"])["google_run"]
+
+
+def test_calendar_page_preview_rejects_task_without_promoting_data(google):
+    instance, manager, source_id = prepare_job(google, object())
+    host = instance.productivity_connectors()
+    authority = host.authority(source_id, "calendar_read")
+    task = task_item("synthetic-task")
+    original = json.dumps(task).encode()
+    page = ReadPage((task,), originals=(original,), response=original, checkpoint="terminal")
+    assert page.validate(capability="task_read") is page
+    before = instance.store.knowledge_fingerprint()
+    with pytest.raises(ProductivityError, match="unsupported"):
+        host.page_preview(source_id, "calendar_read", page, expected_authority=authority["sha256"])
+    assert instance.store.knowledge_fingerprint() == before
+    assert instance.list_productivity_records(source_id) == []
+    assert ProductivityIntake(instance.store).checkpoint(source_id) is None
+    assert manager.sources.source_record(source_id)["cursor"]["provider_cursor"] is None
+
+
+@pytest.mark.parametrize(("boundary", "operation", "requests"), [
+    pytest.param(ProductivityGenerations, "prepare", 0, id="initial-admission"),
+    pytest.param(google_calendar, "resolve_google_credential", 0, id="before-transport"),
+    pytest.param(productivity_connectors, "preview_digest", 1, id="after-page-digest"),
+])
+def test_calendar_single_admission_deadline_preserves_data_and_cursor(
+    google, monkeypatch, boundary, operation, requests
+):
+    calls = []
+
+    class Api:
+        def _request(self, url, **_options):
+            calls.append(url)
+            return json.dumps({"items": [event()], "timeZone": "Europe/Rome",
+                               "nextSyncToken": "terminal"}).encode(), "application/json"
+
+    instance, manager, source_id = prepare_job(google, Api())
+    elapsed = 0.0
+    monkeypatch.setattr(google_calendar, "monotonic", lambda: elapsed)
+    original = getattr(boundary, operation)
+
+    def finish_at_deadline(*args, **kwargs):
+        nonlocal elapsed
+        result = original(*args, **kwargs)
+        elapsed = 60.0
+        return result
+
+    monkeypatch.setattr(boundary, operation, finish_at_deadline)
+    result, run = run_guided(instance, source_id, "synthetic-deadline")
+    assert elapsed == 60.0 and len(calls) == requests
+    assert result["status"] != "succeeded"
+    assert run["status"] == "failed" and run["error_codes"] == ["google_retryable_failure"]
+    assert instance.store.list_canonical("documents") == []
+    assert instance.store.list_canonical("objects") == []
+    assert instance.list_productivity_records(source_id) == []
+    assert ProductivityIntake(instance.store).checkpoint(source_id) is None
+    assert manager.sources.source_record(source_id)["cursor"]["provider_cursor"] is None
 
 
 def test_calendar_continuation_preserves_unchanged_guided_limits_and_completeness(google):

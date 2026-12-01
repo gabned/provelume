@@ -17,6 +17,7 @@ from .maintenance_local_files import (
     write_local_bytes,
 )
 from .ocr_selection import selected_text, selection_path
+from .paths import native_path
 from .review_decisions import checked_path, read_bytes, read_json
 from .review_effects import ReviewUnavailable
 from .scheduler_model import MAX_RETRY_ATTEMPTS
@@ -224,22 +225,23 @@ def resolve_ocr_contribution(store, job_id):
 def index_evidence_state_findings(store):
     """Validate retained producer bytes without upgrading historical applicability."""
     findings = []
+    instance_root = native_path(store.paths.root)
     for producer, relative in ROOTS.items():
         try:
-            root = checked_path(store, relative)
+            root = native_path(checked_path(store, relative))
             if not root.exists():
                 continue
             if not root.is_dir():
                 raise ReviewUnavailable("Producer evidence root is not a directory")
             for directory in root.iterdir():
-                checked_path(store, directory.relative_to(store.paths.root).as_posix())
+                checked_path(store, directory.relative_to(instance_root).as_posix())
                 if not directory.is_dir():
                     raise ReviewUnavailable("Unsupported producer evidence entry")
                 if directory.name == "admissions" and producer == "processing":
                     for path in directory.iterdir():
                         if re.fullmatch(r"[0-9a-f]{64}\.json", path.name) is None:
                             raise ReviewUnavailable("Unsupported OCR admission evidence")
-                        value = read_json(store, path.relative_to(store.paths.root).as_posix())
+                        value = read_json(store, path.relative_to(instance_root).as_posix())
                         if (set(value) != {"schema_version", "scheduler_key", "authorization"}
                                 or value["schema_version"] != 1
                                 or value["scheduler_key"] != path.stem):
@@ -250,7 +252,7 @@ def index_evidence_state_findings(store):
                 for count, path in enumerate(directory.iterdir(), 1):
                     if count > 2 * MAX_RETRY_ATTEMPTS:
                         raise ReviewUnavailable("Producer evidence exceeds scheduler attempts")
-                    name = path.relative_to(store.paths.root).as_posix()
+                    name = path.relative_to(instance_root).as_posix()
                     value = read_json(store, name)
                     if isinstance(value, dict) and "schema" in value:
                         from .producer_index_evidence import validate_packet
@@ -292,14 +294,14 @@ def index_evidence_state_findings(store):
     try:
         from .ocr_selection import FIELDS, SELECTION_ROOT
 
-        root = checked_path(store, SELECTION_ROOT)
+        root = native_path(checked_path(store, SELECTION_ROOT))
         if root.exists():
             if not root.is_dir():
                 raise ReviewUnavailable("OCR selections root is invalid")
             for path in root.iterdir():
                 if re.fullmatch(r"ver_[0-9a-f]{32}\.json", path.name) is None:
                     raise ReviewUnavailable("Unknown OCR selection file")
-                value = read_json(store, path.relative_to(store.paths.root).as_posix())
+                value = read_json(store, path.relative_to(instance_root).as_posix())
                 if (set(value) != FIELDS or value["version_id"] != path.stem
                         or value["schema_version"] != 1
                         or value["revision"] != digest({k: v for k, v in value.items()
