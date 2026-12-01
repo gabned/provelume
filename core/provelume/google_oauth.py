@@ -276,9 +276,11 @@ def resolve_google_credential(reference, *, vault=None, transport=None, before_r
             except GoogleConnectionError as exc:
                 if exc.code not in {"google_reconnect_required", "google_scope_mismatch"}:
                     raise
-                current = vault.read(slot)
-                if current is None or current == record:
+                if vault.read(slot) == record:
                     raise
+                raise GoogleAdapterError(
+                    "google_input_changed", "Google grant changed during refresh"
+                ) from exc
             else:
                 if replace_google_grant(vault, slot, record, {**record, **tokens}):
                     return tokens["access_token"]

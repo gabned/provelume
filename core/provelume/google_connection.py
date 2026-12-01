@@ -13,6 +13,7 @@ from .google_connection_evidence import GoogleConnectionEvidence
 from .google_contract import (
     GOOGLE_ALLOWED_ORIGINS,
     GOOGLE_CAPABILITIES,
+    GoogleAdapterError,
     GoogleAuthorizationError,
     normalise_capability,
 )
@@ -344,6 +345,12 @@ class GoogleConnectionManager:
         except GoogleAuthorizationError:
             self._mark_expired_if_current(instance_id, selected, reference)
             raise GoogleConnectionError("google_reconnect_required") from None
+        except GoogleAdapterError as exc:
+            if (exc.code == "google_input_changed"
+                    and isinstance(exc.__cause__, GoogleConnectionError)):
+                # This test observed a rejected refresh for the previous grant.
+                raise GoogleConnectionError("google_reconnect_required") from None
+            raise
         self.evidence.record(
             "tested", capability=selected, live=type(self.transport) is GoogleOAuthTransport
         )

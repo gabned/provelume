@@ -45,7 +45,9 @@ def _credential():
     }
 
 
-@pytest.mark.parametrize("change", ["delete", "replace", "denied-after-rotation", "unchanged"])
+@pytest.mark.parametrize(
+    "change", ["delete", "replace", "denied-after-delete", "denied-after-rotation", "unchanged"]
+)
 def test_refresh_only_rotates_the_same_existing_grant(tmp_path, change):
     first = SyntheticVault(windows_root=tmp_path, forbidden_root=tmp_path / "instance-a")
     second = SyntheticVault(windows_root=tmp_path, forbidden_root=tmp_path / "instance-b")
@@ -60,12 +62,12 @@ def test_refresh_only_rotates_the_same_existing_grant(tmp_path, change):
             observed.append("request")
             assert endpoint == TOKEN_ENDPOINT
             assert fields["refresh_token"] == initial["refresh_token"]
-            if change == "delete":
+            if change in {"delete", "denied-after-delete"}:
                 second.delete(SLOT)
             elif change in {"replace", "denied-after-rotation"}:
                 second.write(SLOT, replacement)
-                if change == "denied-after-rotation":
-                    raise GoogleConnectionError("google_reconnect_required")
+            if change in {"denied-after-delete", "denied-after-rotation"}:
+                raise GoogleConnectionError("google_reconnect_required")
             return {
                 "access_token": "fixture-updated", "refresh_token": "fixture-rotated",
                 "expires_in": 900, "token_type": "Bearer",
@@ -88,7 +90,8 @@ def test_refresh_only_rotates_the_same_existing_grant(tmp_path, change):
         with pytest.raises(GoogleAdapterError) as error:
             resolve_google_credential(ref, **options)
         assert error.value.code == "google_input_changed"
-        assert second.read(SLOT) == (None if change == "delete" else replacement)
+        assert second.read(SLOT) == (None if change in {"delete", "denied-after-delete"}
+                                     else replacement)
     assert first._grant_lock_path().read_bytes() == b""
     assert observed == ["before", "request"]
 
