@@ -100,7 +100,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_component_inventory.py', 20, 832),
     ('tests/test_concordia_asana_s13.py', 26, 56566),
     ('tests/test_concordia_capture_marker_fixture.py', 2, 1),
-    ('tests/test_concordia_connectors_s10.py', 21, 1023),
+    ('tests/test_concordia_connectors_s10.py', 42, 1530),
     ('tests/test_concordia_cpu_topology.py', 13, 228),
     ('tests/test_concordia_folder_s21.py', 19, 10561),
     ('tests/test_concordia_git_admission.py', 3, 742),
