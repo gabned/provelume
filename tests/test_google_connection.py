@@ -554,6 +554,81 @@ def test_project_revocation_does_not_disconnect_another_google_account(journey):
     )
 
 
+def test_project_revocation_preserves_a_reauthorized_capability(journey, monkeypatch):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    connect(manager, transport, "drive", identity)
+    old_gmail = manager._owned_reference(identity, "gmail")
+    drive = manager._owned_reference(identity, "drive")
+    send = transport.request
+
+    def finish_reauthorization(endpoint, **kwargs):
+        assert endpoint == REVOCATION_ENDPOINT
+        response = send(endpoint, **kwargs)
+        monkeypatch.setattr(transport, "request", send)
+        connect(manager, transport, "gmail", identity)
+        return response
+
+    monkeypatch.setattr(transport, "request", finish_reauthorization)
+    result = manager.revoke_project(identity, "gmail", consent=True)
+    assert result == {"status": "google_project_revoked", "affected_capabilities": 1}
+    states = {c["name"]: c["status"] for c in manager.view()["connections"][0]["capabilities"]}
+    assert states == {"gmail": "connected", "drive": "revoked", "calendar": "disconnected"}
+    current = manager._owned_reference(identity, "gmail")
+    assert current != old_gmail and current["name"] in vault.values
+    assert old_gmail["name"] not in vault.values and drive["name"] not in vault.values
+    assert manager._owned_reference(identity, "drive") is None
+
+
+@pytest.mark.parametrize("failure", ["google_account_mismatch", "google_reconnect_required"])
+def test_old_connection_test_failure_preserves_a_new_grant(journey, monkeypatch, failure):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    old = manager._owned_reference(identity, "gmail")
+    if failure == "google_reconnect_required":
+        vault.values[old["name"]]["expires_at"] = 0
+    send = transport.request
+
+    def complete_before_failure(endpoint, **kwargs):
+        monkeypatch.setattr(transport, "request", send)
+        connect(manager, transport, "gmail", identity)
+        if failure == "google_reconnect_required":
+            assert endpoint == TOKEN_ENDPOINT and kwargs["fields"]["grant_type"] == "refresh_token"
+            raise GoogleConnectionError(failure)
+        assert endpoint == PROFILE_ENDPOINTS["gmail"]
+        return {"emailAddress": "different@example.invalid"}
+
+    monkeypatch.setattr(transport, "request", complete_before_failure)
+    with pytest.raises(GoogleConnectionError) as caught:
+        manager.test(identity, "gmail")
+    assert caught.value.code == failure
+    current = manager._owned_reference(identity, "gmail")
+    assert current != old and current["name"] in vault.values and old["name"] not in vault.values
+    assert (
+        manager.sources.capability_record(identity, "gmail")["authorization_status"] == "authorized"
+    )
+
+
+def test_disconnect_clears_a_legacy_canonical_grant_without_a_device_link(journey):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    reference = manager._owned_reference(identity, "gmail")
+    manager.sources.authorize_capability(
+        identity, "gmail", credential_reference=reference, consent=True
+    )
+    vault.delete(manager._link_slot(identity, "gmail"))
+    assert manager.disconnect(identity, "gmail") == {
+        "status": "google_disconnected",
+        "remote_mutation_attempted": False,
+    }
+    state = manager.sources._instance_record(identity)["capabilities"]["gmail"]
+    assert state["authorization_status"] == "revoked" and state["credential_reference"] is None
+    assert reference["name"] not in vault.values
+
+
 def test_remote_revoke_disables_every_affected_capability_even_if_secret_cleanup_fails(journey):
     _, manager, vault, transport = journey
     _, first = connect(manager, transport)

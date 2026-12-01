@@ -14,8 +14,10 @@ import tzdata.zoneinfo as shipped_zones
 
 from .google_adapters import GoogleApiAdapter
 from .google_contract import GoogleContractError, GoogleCursorInvalidated, GoogleLimits
-from .google_oauth import resolve_google_credential
+from .google_oauth import GoogleOAuthTransport, resolve_google_credential
 from .productivity_contract import (
+    MAX_PAGE_BYTES,
+    MAX_SESSION_BYTES,
     ProductivityError,
     ReadPage,
     fingerprint,
@@ -33,6 +35,7 @@ def _time(value, default_zone):
     if "date" in value:
         result = {"kind": "date", "value": value["date"], "time_zone": None}
     else:
+        require(type(value.get("dateTime")) is str, "time_zone")
         name = value.get("timeZone", default_zone)
         text(name, 100)
         require(
@@ -117,6 +120,8 @@ class GoogleCalendarAdapter:
         self._active_token = None
         self._pages = 0
         self._items = 0
+        self._received_bytes = 0
+        self.network_used = False
         self.limits = GoogleLimits(max_items_per_page=100, max_json_bytes=2 * 1024 * 1024)
         self._initial = self.binding()
 
@@ -136,11 +141,45 @@ class GoogleCalendarAdapter:
     def recheck(self):
         require(self.binding() == self._initial, "stale")
 
-    def _json(self, url, reference):
+    def _read_json(self, url, reference, check_active):
         api = self.api or GoogleApiAdapter(
             credential_resolver=lambda _reference: self._active_token
         )
-        return api._json(url, credential_reference=reference, limits=self.limits)
+        session_limit = min(self.limits.max_total_bytes_per_run, MAX_SESSION_BYTES)
+        remaining = session_limit - self._received_bytes
+        page_limit = min(self.limits.max_json_bytes, MAX_PAGE_BYTES)
+        maximum = min(page_limit, remaining)
+        require(maximum > 0, "limit")
+        check_active()
+        if self.api is None:
+            self.network_used = True
+        try:
+            raw, media_type = api._request(
+                url, credential_reference=reference, limits=self.limits, maximum=maximum
+            )
+        except GoogleContractError as error:
+            if remaining < page_limit and error.code == "google_payload_limit_exceeded":
+                raise ProductivityError("limit") from None
+            raise
+        check_active()
+        require(len(raw) <= maximum, "limit")
+        self._received_bytes += len(raw)
+        require(media_type == "application/json", "response")
+
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate response field")
+                result[key] = value
+            return result
+
+        try:
+            data = json.loads(raw, object_pairs_hook=unique)
+        except (ValueError, UnicodeError):
+            raise ProductivityError("response") from None
+        require(type(data) is dict, "response")
+        return raw, data
 
     def read_page(self, *, identity, source, cursor, credential, check_active=lambda: None):
         del credential
@@ -164,9 +203,15 @@ class GoogleCalendarAdapter:
             == instance_record.get("account_binding_sha256"),
             "authorization_required",
         )
+        def before_refresh():
+            check_active()
+            if type(self.connection.transport) is GoogleOAuthTransport:
+                self.network_used = True
+
         check_active()
         self._active_token = resolve_google_credential(
-            reference, vault=self.connection.vault, transport=self.connection.transport
+            reference, vault=self.connection.vault, transport=self.connection.transport,
+            before_refresh=before_refresh,
         )
         try:
             params = {
@@ -179,45 +224,23 @@ class GoogleCalendarAdapter:
             if self.sync_token is not None:
                 params["syncToken"] = self.sync_token
             url = ORIGIN + "/calendars/" + quote(selected, safe="") + "/events?" + urlencode(params)
-            api = self.api or GoogleApiAdapter(
-                credential_resolver=lambda _reference: self._active_token
+            raw, listing = self._read_json(url, reference, check_active)
+            rows = listing.get("items", [])
+            require(type(rows) is list, "response")
+            require(len(rows) <= self.limits.max_items_per_page, "limit")
+            require(
+                all(type(row) is dict and type(row.get("start", {})) is dict for row in rows),
+                "response",
             )
-            check_active()
-            raw, media_type = api._request(
-                url,
-                credential_reference=reference,
-                limits=self.limits,
-                maximum=self.limits.max_json_bytes,
-            )
-            check_active()
-            require(media_type == "application/json", "response")
-            try:
-
-                def unique(pairs):
-                    result = {}
-                    for key, value in pairs:
-                        if key in result:
-                            raise ValueError("Duplicate response field")
-                        result[key] = value
-                    return result
-
-                listing = json.loads(raw, object_pairs_hook=unique)
-            except (ValueError, UnicodeError):
-                raise ProductivityError("response") from None
-            require(type(listing) is dict and type(listing.get("items", [])) is list, "response")
-            require(len(listing.get("items", [])) <= self.limits.max_items_per_page, "limit")
             zone = listing.get("timeZone")
-            if not zone and any(
-                "dateTime" in row.get("start", {}) for row in listing.get("items", [])
-            ):
-                check_active()
-                zone = self._json(
+            if not zone and any(type(row.get("start", {}).get("dateTime")) is str for row in rows):
+                _, metadata = self._read_json(
                     ORIGIN + "/calendars/" + quote(selected, safe="") + "?fields=id,timeZone",
                     reference,
-                ).get("timeZone")
-            items = tuple(
-                map_calendar_event(row, selected, zone) for row in listing.get("items", [])
-            )
+                    check_active,
+                )
+                zone = metadata.get("timeZone")
+            items = tuple(map_calendar_event(row, selected, zone) for row in rows)
             self._items += len(items)
             require(self._items <= self.limits.max_items_per_run, "limit")
             next_page, checkpoint = listing.get("nextPageToken"), listing.get("nextSyncToken")
@@ -249,33 +272,13 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
 
     deadline = monotonic() + MAX_READ_SECONDS
     source_id, job_id = request["source_id"], job["id"]
-    connection = getattr(manager, "calendar_connection", None) or GoogleConnectionManager(
-        manager.store
-    )
-    source = manager.sources.source_record(source_id, require_enabled=True)
-    if source["cursor"].get("reset_origin") == "invalidated":
-        raise GoogleCursorInvalidated()
-    limits = GoogleLimits.from_mapping(request["limits"])
-    page_size = source["cursor"].get("calendar_page_size", min(limits.max_items_per_page, 200))
-    require(page_size <= limits.max_items_per_page, "limit")
-    adapter = GoogleCalendarAdapter(
-        connection, source_id, api=getattr(manager, "calendar_api", None)
-    )
-    adapter.limits = replace(
-        limits,
-        max_items_per_page=page_size,
-        max_json_bytes=min(limits.max_json_bytes, 2 * 1024 * 1024),
-    )
-    host, intake = ProductivityConnectors(manager.store), ProductivityIntake(manager.store)
-    scheduled = job.get("reason") in {"scheduled", "coalesced", "catch_up"}
-    authority = host.authority(source_id, "calendar_read", scheduled=scheduled)
-    binding = {**adapter._initial, "authority_sha256": authority["sha256"]}
-    generations = ProductivityGenerations(manager.store, source_id)
-    state = generations.prepare(binding, page_size)
-    adapter.sync_token = state["base_checkpoint"]
     progress = {"processed": 0, "skipped": 0, "errors": 0}
-    manager._write_run(job_id, request, status="running", progress=progress)
-    total_bytes = 0
+    adapter = None
+
+    def write_run(status, error_codes=()):
+        manager._write_run(job_id, request, status=status, progress=progress,
+                           error_codes=error_codes,
+                           network_used=adapter is not None and adapter.network_used)
 
     def cancelled():
         return manager._cancel_requested(job_id)
@@ -285,6 +288,31 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
         require(monotonic() < deadline, "deadline")
 
     try:
+        connection = getattr(manager, "calendar_connection", None) or GoogleConnectionManager(
+            manager.store
+        )
+        source = manager.sources.source_record(source_id, require_enabled=True)
+        if source["cursor"].get("reset_origin") == "invalidated":
+            raise GoogleCursorInvalidated()
+        limits = GoogleLimits.from_mapping(request["limits"])
+        page_size = source["cursor"].get("calendar_page_size", min(limits.max_items_per_page, 200))
+        require(page_size <= limits.max_items_per_page, "limit")
+        adapter = GoogleCalendarAdapter(
+            connection, source_id, api=getattr(manager, "calendar_api", None)
+        )
+        adapter.limits = replace(
+            limits,
+            max_items_per_page=page_size,
+            max_json_bytes=min(limits.max_json_bytes, MAX_PAGE_BYTES),
+        )
+        host, intake = ProductivityConnectors(manager.store), ProductivityIntake(manager.store)
+        scheduled = job.get("reason") in {"scheduled", "coalesced", "catch_up"}
+        authority = host.authority(source_id, "calendar_read", scheduled=scheduled)
+        binding = {**adapter._initial, "authority_sha256": authority["sha256"]}
+        generations = ProductivityGenerations(manager.store, source_id)
+        state = generations.prepare(binding, page_size)
+        adapter.sync_token = state["base_checkpoint"]
+        write_run("running")
         for _page in range(limits.max_pages_per_run):
             check_active()
             if (
@@ -308,8 +336,6 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
                 check_active=check_active,
             )
             check_active()
-            total_bytes += len(page.response or b"")
-            require(total_bytes <= min(limits.max_total_bytes_per_run, 8 * 1024 * 1024), "limit")
             preview = host.page_preview(
                 source_id,
                 "calendar_read",
@@ -371,17 +397,23 @@ def execute_calendar_job(manager, job, request, *, checkpoint=None):
             if complete:
                 break
         status = "completed" if state["status"] == "completed" else "continuation_available"
-        manager._write_run(job_id, request, status=status, progress=progress)
+        write_run(status)
         return progress
     except ProductivityError as error:
         if error.code in {"cursor_invalidated", "cursor_loop"}:
-            raise GoogleCursorInvalidated() from None
-        code = {
-            "cancelled": "google_cancelled",
-            "stale": "google_input_changed",
-            "limit": "google_backfill_limit_exceeded",
-            "deadline": "google_retryable_failure",
-            "authorization_required": "google_authorization_required",
-        }.get(error.code, "google_payload_invalid")
-        manager._write_run(job_id, request, status="failed", progress=progress, error_codes=[code])
-        raise GoogleContractError(code, "Calendar read did not complete") from None
+            failure = GoogleCursorInvalidated()
+        else:
+            code = {
+                "cancelled": "google_cancelled",
+                "stale": "google_input_changed",
+                "consent_required": "google_input_changed",
+                "limit": "google_backfill_limit_exceeded",
+                "deadline": "google_retryable_failure",
+                "authorization_required": "google_authorization_required",
+            }.get(error.code, "google_payload_invalid")
+            failure = GoogleContractError(code, "Calendar read did not complete")
+        write_run("failed", [failure.code])
+        raise failure from None
+    except GoogleContractError as error:
+        write_run("failed", [error.code])
+        raise

@@ -5,7 +5,10 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from threading import Lock
+from time import monotonic, sleep
 from typing import Any
 from uuid import uuid4
 
@@ -16,6 +19,51 @@ class GoogleCredentialError(ValueError):
 
 _SLOT = re.compile(r"google_[a-z0-9_]{1,160}\Z")
 MAX_SECRET_BYTES = 16 * 1024
+_INJECTED_GRANT_LOCK = Lock()
+
+
+def _is_grant(slot: str) -> bool:
+    return (
+        isinstance(slot, str) and slot.startswith("google_grant_") and bool(_SLOT.fullmatch(slot))
+    )
+
+
+def _check_grant(slot: str) -> None:
+    if not _is_grant(slot):
+        raise GoogleCredentialError("google_secure_store_unavailable")
+
+
+def _injected_grant_lock(vault):
+    # Durable backends implement their own conditional update and coordinate
+    # it with write/delete. Legacy injected in-memory backends share this mutex.
+    if callable(getattr(vault, "replace_if_unchanged", None)):
+        return nullcontext()
+    return _INJECTED_GRANT_LOCK
+
+
+def write_google_grant(vault, slot: str, value: dict[str, Any]) -> None:
+    _check_grant(slot)
+    with _injected_grant_lock(vault):
+        vault.write(slot, value)
+
+
+def delete_google_grant(vault, slot: str) -> None:
+    _check_grant(slot)
+    with _injected_grant_lock(vault):
+        vault.delete(slot)
+
+
+def replace_google_grant(vault, slot: str, expected: dict, value: dict) -> bool:
+    _check_grant(slot)
+    replace = getattr(vault, "replace_if_unchanged", None)
+    if callable(replace):
+        return replace(slot, expected, value) is True
+    with _INJECTED_GRANT_LOCK:
+        current = vault.read(slot)
+        if current is None or current != expected:
+            return False
+        vault.write(slot, value)
+        return True
 
 
 def _dpapi(value: bytes, *, decrypt: bool = False) -> bytes:
@@ -92,6 +140,53 @@ class GoogleCredentialVault:
             from keyring.backends.SecretService import Keyring
         return Keyring()
 
+    def _grant_lock_path(self) -> Path:
+        if os.name == "nt":
+            # The physical DPAPI directory identifies the current user's vault.
+            root = self._path("google_coordination").parent
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return root / "grants.lock"
+        # Keyring entries belong to the OS user independently of the Instance
+        # and of HOME/XDG overrides in individual launcher environments.
+        import pwd
+
+        root = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        if not root.is_absolute():
+            raise GoogleCredentialError("google_secure_store_unavailable")
+        return root / ".provelume-google-grants.lock"
+
+    @contextmanager
+    def _hold_grants(self):
+        from .instance_lifecycle import InstanceLifecycleBusy, _acquire_os_lock
+        from .maintenance_local_files import MaintenanceTargetError, open_local_lock
+
+        try:
+            path = self._grant_lock_path()
+            if self.forbidden_root and path.resolve().is_relative_to(
+                self.forbidden_root.resolve()
+            ):
+                raise GoogleCredentialError("google_secure_store_unavailable")
+            with open_local_lock(path) as descriptor:
+                info = os.fstat(descriptor)
+                if info.st_nlink != 1 or (os.name != "nt" and info.st_uid != os.geteuid()):
+                    raise GoogleCredentialError("google_secure_store_unavailable")
+                deadline = monotonic() + 2
+                while True:
+                    try:
+                        _acquire_os_lock(descriptor)
+                        break
+                    except InstanceLifecycleBusy:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise
+                        sleep(min(0.025, remaining))
+                        if monotonic() >= deadline:
+                            raise
+                # Closing this descriptor releases the lock, including on error.
+                yield
+        except (OSError, KeyError, MaintenanceTargetError, InstanceLifecycleBusy):
+            raise GoogleCredentialError("google_secure_store_unavailable") from None
+
     def _access(self, slot: str, action: str, value: str | None = None) -> str | None:
         if not isinstance(slot, str) or not _SLOT.fullmatch(slot):
             raise GoogleCredentialError("google_secure_store_unavailable")
@@ -146,13 +241,27 @@ class GoogleCredentialVault:
             raise GoogleCredentialError("google_secure_store_unavailable") from None
 
     def write(self, slot: str, value: dict[str, Any]) -> None:
+        with self._hold_grants() if _is_grant(slot) else nullcontext():
+            self._write(slot, value)
+
+    def _write(self, slot: str, value: dict[str, Any]) -> None:
         raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if len(raw.encode("utf-8")) > MAX_SECRET_BYTES:
             raise GoogleCredentialError("google_secure_store_unavailable")
         self._access(slot, "write", raw)
 
     def delete(self, slot: str) -> None:
-        self._access(slot, "delete")
+        with self._hold_grants() if _is_grant(slot) else nullcontext():
+            self._access(slot, "delete")
+
+    def replace_if_unchanged(self, slot: str, expected: dict, value: dict) -> bool:
+        _check_grant(slot)
+        with self._hold_grants():
+            current = self.read(slot)
+            if current is None or current != expected:
+                return False
+            self._write(slot, value)
+            return True
 
 
 def write_windows_credential_smoke(output: Path) -> bool:

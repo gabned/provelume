@@ -1,6 +1,7 @@
 """Google Calendar mapping and separate PKCE grants; synthetic provider only."""
 
 import json
+from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -10,7 +11,7 @@ from test_google_connection import CLIENT, FakeGoogle, MemoryVault, connect
 from provelume import google_calendar, productivity_connectors
 from provelume.google_calendar import GoogleCalendarAdapter, map_calendar_event
 from provelume.google_connection import GoogleConnectionManager
-from provelume.google_contract import GoogleCursorInvalidated
+from provelume.google_contract import GoogleAdapterError, GoogleCursorInvalidated
 from provelume.google_credentials import GoogleCredentialError
 from provelume.google_oauth import PROFILE_ENDPOINTS
 from provelume.productivity_contract import ProductivityError, ReadPage
@@ -279,6 +280,73 @@ def run_guided(instance, source_id, key):
     return result, instance.get_google_job(queued["job"]["id"])["google_run"]
 
 
+@pytest.mark.parametrize("row", [
+    pytest.param(None, id="not-an-event"),
+    pytest.param({**event(), "start": None}, id="null-start"),
+    pytest.param({**event(), "start": {"dateTime": 123}}, id="invalid-date-time"),
+])
+def test_malformed_calendar_event_reports_domain_failure_without_import(google, row):
+    class Api:
+        def _request(self, url, **_options):
+            assert urlsplit(url).path.endswith("/events")
+            body = json.dumps({"items": [row], "nextSyncToken": "unused"}).encode()
+            return body, "application/json"
+
+    instance, manager, source = prepare_job(google, Api())
+    result, run = run_guided(instance, source, "malformed-event")
+    assert result["status"] == "failed"
+    assert run["status"] == "failed" and run["error_codes"] == ["google_payload_invalid"]
+    assert instance.store.list_canonical("documents") == []
+    assert manager.sources.source_record(source)["cursor"]["provider_cursor"] is None
+    assert ProductivityIntake(instance.store).checkpoint(source) is None
+
+
+@pytest.mark.parametrize("shortfall", [0, 1], ids=["exact-budget", "one-byte-over"])
+def test_calendar_session_budget_includes_timezone_and_previous_pages(google, shortfall):
+    first = b'{"items":[],"nextPageToken":"continue"}'
+    timed = event()
+    for field in ("start", "end"):
+        del timed[field]["timeZone"]
+    second = json.dumps({"items": [timed], "nextSyncToken": "terminal"}).encode()
+    metadata = b'{"id":"primary","timeZone":"Europe/Rome"}'
+    budget = len(first) + len(second) + len(metadata) - shortfall
+    calls = []
+
+    class Api:
+        def _request(self, url, *, maximum, **_options):
+            query = parse_qs(urlsplit(url).query)
+            calls.append((query, maximum))
+            if "fields" in query:
+                assert query["fields"] == ["id,timeZone"]
+                payload = metadata
+            else:
+                payload = second if "pageToken" in query else first
+            if len(payload) > maximum:
+                raise GoogleAdapterError("google_payload_limit_exceeded", "Response exceeds limit")
+            return payload, "application/json"
+
+    api = Api()
+    instance, manager, source_id = prepare_job(google, api)
+    source = instance.store.read_canonical("sources", source_id)
+    identity_id = manager.sources.source_record(source_id)["connector_instance_id"]
+    identity = instance.store.read_canonical("connector-instances", identity_id)
+    adapter = GoogleCalendarAdapter(manager, source_id, api=api)
+    adapter.limits = replace(adapter.limits, max_total_bytes_per_run=budget, max_item_bytes=budget)
+    arguments = {"identity": identity, "source": source, "credential": None}
+    page = adapter.read_page(**arguments, cursor=None)
+    assert page.response == first and page.next_cursor == "continue"
+    if shortfall:
+        with pytest.raises(ProductivityError, match="limit"):
+            adapter.read_page(**arguments, cursor=page.next_cursor)
+    else:
+        final = adapter.read_page(**arguments, cursor=page.next_cursor)
+        assert final.checkpoint == "terminal" and final.response == second
+        assert final.originals == (second,)
+    assert [maximum for _, maximum in calls] == [
+        budget, budget - len(first), len(metadata) - shortfall
+    ]
+
+
 def test_calendar_page_preview_rejects_task_without_promoting_data(google):
     instance, manager, source_id = prepare_job(google, object())
     host = instance.productivity_connectors()
@@ -375,6 +443,46 @@ def test_calendar_continuation_preserves_unchanged_guided_limits_and_completenes
         ProductivityIntake(instance.store).checkpoint(source)["checkpoint"]
         == "full-source-complete"
     )
+
+
+def test_guided_calendar_job_reports_incompatible_saved_page_size(google):
+    class Api:
+        page_sizes = []
+
+        def _request(self, url, **_options):
+            self.page_sizes.append(parse_qs(urlsplit(url).query)["maxResults"])
+            return b'{"items":[],"nextSyncToken":"first-checkpoint"}', "application/json"
+
+    api = Api()
+    instance, manager, source = prepare_job(google, api)
+    queued = instance.google.queue(source, request_key="ordinary-size", guided=False)
+    assert instance.run_google_job(queued["job"]["id"])["status"] == "succeeded"
+    saved = ProductivityIntake(instance.store).checkpoint(source)
+    assert saved["checkpoint"] == "first-checkpoint"
+    cursor = manager.sources.source_record(source)["cursor"]
+    assert cursor["calendar_page_size"] > 25
+    result, run = run_guided(instance, source, "smaller-guided-budget")
+    assert result["status"] != "succeeded"
+    assert run["status"] == "failed" and run["error_codes"] == ["google_backfill_limit_exceeded"]
+    assert run["network_used"] is False
+    assert api.page_sizes == [[str(cursor["calendar_page_size"])]]
+    assert manager.sources.source_record(source)["cursor"] == cursor
+    assert ProductivityIntake(instance.store).checkpoint(source) == saved
+
+
+def test_calendar_job_records_source_consent_withdrawn_before_admission(google):
+    instance, manager, source = prepare_job(google, object())
+    queued = instance.google.queue(source, request_key="withdrawn-consent", guided=True)
+    job_id = queued["job"]["id"]
+    host = instance.productivity_connectors()
+    host.consent(source, capabilities=[], mode="disabled",
+                 expected_revision=host.policy(source)["revision"], confirmed=True)
+    assert instance.run_google_job(job_id)["status"] != "succeeded"
+    run = instance.get_google_job(job_id)["google_run"]
+    assert run["status"] == "failed" and run["error_codes"] == ["google_input_changed"]
+    assert run["network_used"] is False
+    assert manager.sources.source_record(source)["cursor"]["provider_cursor"] is None
+    assert ProductivityIntake(instance.store).checkpoint(source) is None
 
 
 def test_delta_empty_preserves_membership_full_resync_empty_does_not_invent_deletion(google):

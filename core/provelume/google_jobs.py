@@ -326,6 +326,7 @@ class GoogleJobManager:
         status: str,
         progress: Mapping[str, int],
         error_codes: Sequence[str] = (),
+        network_used: bool = True,
     ) -> dict[str, Any]:
         value = {
             "schema_version": GOOGLE_JOB_SCHEMA_VERSION,
@@ -339,7 +340,7 @@ class GoogleJobManager:
                 code for code in dict.fromkeys(error_codes) if code in GOOGLE_ERROR_CODES
             ],
             "updated_at": utc_now(),
-            "network_used": True,
+            "network_used": network_used,
             "provider_write": False,
             "private_content_recorded": False,
             "build_commit": current_build_info().get("commit"),
