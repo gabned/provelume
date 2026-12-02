@@ -13,10 +13,16 @@ from .google_connection_evidence import GoogleConnectionEvidence
 from .google_contract import (
     GOOGLE_ALLOWED_ORIGINS,
     GOOGLE_CAPABILITIES,
+    GoogleAdapterError,
     GoogleAuthorizationError,
     normalise_capability,
 )
-from .google_credentials import GoogleCredentialError, GoogleCredentialVault
+from .google_credentials import (
+    GoogleCredentialError,
+    GoogleCredentialVault,
+    delete_google_grant,
+    observe_google_grant,
+)
 from .google_oauth import (
     REVOCATION_ENDPOINT,
     GoogleConnectionError,
@@ -47,7 +53,9 @@ class GoogleConnectionManager:
             capability: InstalledAppAuthorizationManager(
                 store,
                 self.sources.connectors,
-                authority=GoogleCapabilityAuthority(self.sources, capability),
+                authority=GoogleCapabilityAuthority(
+                    self.sources, capability, vault_provider=lambda: self.vault
+                ),
             )
             for capability in GOOGLE_CAPABILITIES
         }
@@ -93,8 +101,9 @@ class GoogleConnectionManager:
     def _link_slot(instance_id, capability):
         return f"google_link_{instance_id}_{capability}"
 
-    def _owned_reference(self, instance_id, capability):
-        record = self.sources._instance_record(instance_id)
+    def _owned_reference(self, instance_id, capability, *, record=None):
+        if record is None:
+            record = self.sources._instance_record(instance_id)
         reference = record["capabilities"][capability].get("credential_reference")
         if reference and reference["name"].startswith("google_grant_"):
             return reference
@@ -170,6 +179,8 @@ class GoogleConnectionManager:
                 for value in self._sessions.values()
             ):
                 raise GoogleConnectionError("google_connection_busy")
+            if selected == "calendar":
+                self.sources.prepare_calendar(instance_id, confirmed=True)
             expected_binding = record.get("account_binding_sha256")
             if not expected_binding and self.sources.list_sources(
                 connector_instance_id=instance_id
@@ -181,10 +192,7 @@ class GoogleConnectionManager:
                     f"{instance_id}:{legacy.strip().casefold()}".encode()
                 ).hexdigest()
             # One consent per capability/connection; abandon earlier pending consent explicitly.
-            self._oauth[selected].cancel(instance_id)
-            for key, value in tuple(self._sessions.items()):
-                if (value["instance_id"], value["capability"]) == (instance_id, selected):
-                    self._sessions.pop(key)
+            self._cancel_pending_locked(instance_id, selected)
             adapter = GoogleInstalledAppAdapter(
                 instance_id=instance_id,
                 capability=selected,
@@ -277,16 +285,15 @@ class GoogleConnectionManager:
         # Enrollment is idempotent and leaves acquisition disabled until explicit Start.
         source = self.sources.create_source(
             instance_id,
-            name="Gmail" if selected == "gmail" else "Google Drive",
+            name={"gmail": "Gmail", "drive": "Google Drive",
+                  "calendar": "Google Calendar"}[selected],
             capability=selected,
-            selection_kind="mailbox" if selected == "gmail" else "folder",
-            selectors=["me"] if selected == "gmail" else ["root"],
-        )
-        self.vault.write(
-            self._link_slot(instance_id, selected), {"kind": "system_keyring", "name": adapter.slot}
+            selection_kind={"gmail": "mailbox", "drive": "folder",
+                            "calendar": "calendar"}[selected],
+            selectors=[{"gmail": "me", "drive": "root", "calendar": "primary"}[selected]],
         )
         if previous:
-            self.vault.delete(previous["name"])
+            delete_google_grant(self.vault, previous["name"])
         self.evidence.record(
             "connected",
             capability=selected,
@@ -295,62 +302,91 @@ class GoogleConnectionManager:
         )
         return {"status": "google_connected", "instance_id": instance_id, "source_id": source["id"]}
 
+    def _cancel_pending_locked(self, instance_id, selected):
+        count = self._oauth[selected].cancel(instance_id)
+        for key, session in tuple(self._sessions.items()):
+            if (session["instance_id"], session["capability"]) == (instance_id, selected):
+                self._sessions.pop(key)
+        return count
+
     def cancel(self, instance_id, capability):
         selected = normalise_capability(capability)
-        count = self._oauth[selected].cancel(instance_id)
         with self._lock:
-            for key, session in tuple(self._sessions.items()):
-                if (session["instance_id"], session["capability"]) == (instance_id, selected):
-                    self._sessions.pop(key)
+            count = self._cancel_pending_locked(instance_id, selected)
             self._discard_provisional(instance_id)
         return {"status": "google_consent_cancelled", "cancelled": count}
+
+    def _mark_expired_if_current(self, instance_id, selected, reference, revision, observation):
+        with InstanceLifecycleManager(self.store)._hold(purpose="google-authorization-expired"):
+            try:
+                if self._owned_reference(instance_id, selected) == reference:
+                    with observation.if_current() as current:
+                        if current:
+                            self.sources.mark_reauthorization_required(
+                                instance_id, selected, code="google_authorization_expired",
+                                expected_revision=revision,
+                            )
+            except GoogleCredentialError:
+                # The original failure stands; an unverified grant must not be disabled.
+                return
 
     def test(self, instance_id, capability):
         selected = normalise_capability(capability)
         self._network(instance_id)
-        record = self.sources._instance_record(instance_id)
-        item = self.sources.capability_record(instance_id, selected)
-        if not item["credential_reference"]["name"].startswith("google_grant_"):
+        with InstanceLifecycleManager(self.store)._hold(purpose="google-test-grant"):
+            record = self.sources._instance_record(instance_id)
+            revision = self.sources.capability_record(instance_id, selected)["revision"]
+            reference = self._owned_reference(instance_id, selected, record=record)
+        if reference is None or not reference["name"].startswith("google_grant_"):
             raise GoogleConnectionError("google_legacy_connection")
         try:
-            token = resolve_google_credential(
-                item["credential_reference"], vault=self.vault, transport=self.transport
-            )
+            with observe_google_grant() as observation:
+                token = resolve_google_credential(
+                    reference, vault=self.vault, transport=self.transport
+                )
             binding = account_binding(self.transport, selected, token, instance_id)
             if not hmac.compare_digest(binding, record.get("account_binding_sha256", "")):
                 raise GoogleConnectionError("google_account_mismatch")
         except GoogleConnectionError as exc:
             if exc.code in {"google_reconnect_required", "google_account_mismatch"}:
-                self.sources.mark_reauthorization_required(
-                    instance_id, selected, code="google_authorization_expired"
+                self._mark_expired_if_current(
+                    instance_id, selected, reference, revision, observation
                 )
             raise
         except GoogleAuthorizationError:
-            self.sources.mark_reauthorization_required(
-                instance_id, selected, code="google_authorization_expired"
-            )
+            self._mark_expired_if_current(instance_id, selected, reference, revision, observation)
             raise GoogleConnectionError("google_reconnect_required") from None
+        except GoogleAdapterError as exc:
+            if (exc.code == "google_input_changed"
+                    and isinstance(exc.__cause__, GoogleConnectionError)):
+                # This test observed a rejected refresh for the previous grant.
+                raise GoogleConnectionError("google_reconnect_required") from None
+            raise
         self.evidence.record(
             "tested", capability=selected, live=type(self.transport) is GoogleOAuthTransport
         )
         return {"status": "google_connected"}
 
+    def _delete_owned_grant_locked(self, instance_id, selected, reference):
+        if reference and reference["name"].startswith("google_grant_"):
+            delete_google_grant(self.vault, reference["name"])
+            slot = self._link_slot(instance_id, selected)
+            if self.vault.read(slot) == reference:
+                self.vault.delete(slot)
+
     def disconnect(self, instance_id, capability):
         selected = normalise_capability(capability)
-        self.cancel(instance_id, selected)
-        reference = self._owned_reference(instance_id, selected)
-        self._oauth[selected].revoke(instance_id)
-        if reference and reference["name"].startswith("google_grant_"):
-            self.vault.delete(reference["name"])
-            self.vault.delete(self._link_slot(instance_id, selected))
+        with self._lock:
+            self._cancel_pending_locked(instance_id, selected)
+            self._discard_provisional(instance_id)
+            with InstanceLifecycleManager(self.store)._hold(purpose="google-disconnect"):
+                reference = self._owned_reference(instance_id, selected)
+                self.sources.revoke_capability(instance_id, selected)
+                self._delete_owned_grant_locked(instance_id, selected, reference)
         self.evidence.record("disconnected", capability=selected)
         return {"status": "google_disconnected", "remote_mutation_attempted": False}
 
-    def revoke_project(self, instance_id, capability, *, consent):
-        if consent is not True:
-            raise GoogleConnectionError("google_consent_required")
-        selected = normalise_capability(capability)
-        self._network(instance_id)
+    def _project_grants_locked(self, instance_id, selected):
         reference = self._owned_reference(instance_id, selected)
         record = self.vault.read(reference["name"]) if reference else None
         if record is None:
@@ -371,17 +407,35 @@ class GoogleConnectionManager:
                     == record.get("revocation_binding_sha256")
                 ):
                     affected.append((connection["connector"]["id"], cap, reference))
-        self.transport.request(REVOCATION_ENDPOINT, fields={"token": record["refresh_token"]})
-        for identity, cap, _reference in affected:
-            self.cancel(identity, cap)
-            self._oauth[cap].revoke(identity)
+        return record["refresh_token"], affected
+
+    def revoke_project(self, instance_id, capability, *, consent):
+        if consent is not True:
+            raise GoogleConnectionError("google_consent_required")
+        selected = normalise_capability(capability)
+        self._network(instance_id)
+        lifecycle = InstanceLifecycleManager(self.store)
+        with lifecycle._hold(purpose="google-project-grants"):
+            token, affected = self._project_grants_locked(instance_id, selected)
+        self.transport.request(REVOCATION_ENDPOINT, fields={"token": token})
+
+        revoked = []
         cleanup_failed = False
-        for identity, cap, reference in affected:
+        with self._lock:
             try:
-                self.vault.delete(reference["name"])
-                self.vault.delete(self._link_slot(identity, cap))
-            except GoogleCredentialError:
-                cleanup_failed = True
+                with lifecycle._hold(purpose="google-project-revoke"):
+                    for identity, cap, reference in affected:
+                        if self._owned_reference(identity, cap) == reference:
+                            self.sources.revoke_capability(identity, cap)
+                            revoked.append((identity, cap, reference))
+                    for identity, cap, reference in revoked:
+                        try:
+                            self._delete_owned_grant_locked(identity, cap, reference)
+                        except GoogleCredentialError:
+                            cleanup_failed = True
+            finally:
+                for identity, cap, _reference in revoked:
+                    self._cancel_pending_locked(identity, cap)
         self.evidence.record(
             "project_revoked",
             capability=selected,
@@ -389,14 +443,15 @@ class GoogleConnectionManager:
         )
         if cleanup_failed:
             raise GoogleCredentialError("google_secure_store_unavailable")
-        return {"status": "google_project_revoked", "affected_capabilities": len(affected)}
+        return {"status": "google_project_revoked", "affected_capabilities": len(revoked)}
 
     def view(self):
         network = bool(self.store.read_config().get("network", {}).get("external_access", False))
         connections = []
         for value in self.sources.list_instances():
             capabilities = []
-            for name, item in value["capabilities"].items():
+            for name in GOOGLE_CAPABILITIES:
+                item = value["capabilities"][name]
                 state = {
                     "authorized": "connected",
                     "not_authorized": "disconnected",

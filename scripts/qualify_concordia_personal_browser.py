@@ -19,6 +19,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+MODES = ("current", "preview")
+LANGUAGES = ("en", "it", "de", "es", "fr", "pt", "ro")
+WIDTHS = (1280, 320)
+
 CANDIDATE_SOURCE = """
 import importlib.util, sys
 from pathlib import Path
@@ -37,7 +41,43 @@ from provelume.service import ProvelumeInstance
 root=Path(sys.argv[1])
 report=qualify_personal(root, retention='keep')
 instance=ProvelumeInstance(root/'Synthetic Space')
-print(json.dumps({'native':report,'document_id':instance.list_documents()[0]['id']}))
+fixture={'native':report,'document_id':instance.list_documents()[0]['id']}
+if sys.argv[2]=='yes':
+    from provelume.productivity_contract import ReadPage
+    from provelume.productivity_intake import ProductivityIntake
+    connectors=instance.connectors
+    definition=connectors.register_definition({
+        'adapter_key':'synthetic-calendar-ui','adapter_version':'1.0.0',
+        'display_name':'Synthetic calendar','provider':'synthetic',
+        'conformance_profile':'provelume.connector.v1','adapter_protocol_version':1,
+        'capabilities':['manual_read','source_selection','calendar_read'],
+        'authorization_modes':['none'],'source_kinds':['calendar'],
+        'data_categories':['source.content'],'multi_instance':True,'network_access':'none'})
+    identity=connectors.create_instance(definition['id'],name='Synthetic calendar',
+        provider_identity='synthetic')
+    source=connectors.add_source(identity['id'],name='Synthetic calendar',
+        source_kind='calendar',external_id='synthetic-calendar')['id']
+    host=instance.productivity_connectors()
+    host.consent(source,capabilities=['calendar_read'],mode='manual',expected_revision=0,confirmed=True)
+    mapped={'remote_id':'synthetic-event','revision':'version-1','revision_kind':'version',
+        'kind':'calendar_event','title':'Synthetic calendar example',
+        'description':'SOURCE CALENDAR',
+        'state':'confirmed','due':None,
+        'starts':{'kind':'date','value':'2026-11-07','time_zone':None},
+        'ends':{'kind':'date','value':'2026-11-08','time_zone':None},
+        'provenance':{'container_ids':['synthetic-calendar'],'parent_id':None,'assignees':[],
+            'links':[],'comments':[],'uid':'synthetic-uid','recurrence_id':None,'recurrence':[]}}
+    class Adapter:
+        def read_page(self,**request):
+            raw=json.dumps(mapped).encode()
+            return ReadPage((mapped,),originals=(raw,),response=raw)
+    preview=host.preview(source,'calendar_read',Adapter(),
+        expected_authority=host.authority(source,'calendar_read')['sha256'])
+    ProductivityIntake(instance.store).accept(preview)
+    selected, = (obj['id'] for obj in instance.store.list_canonical('objects')
+                 if obj['origin'].get('source_id') == source)
+    fixture['provider_object_id']=selected
+print(json.dumps(fixture))
 """
 SERVE = """
 import sys, uvicorn
@@ -99,6 +139,18 @@ def canonical_manifest(root):
     return {relative.as_posix(): digest for relative, digest in manifest.items()}
 
 
+def browser_passed(report):
+    cells = report["cells"]
+    expected = {(mode, lang, width) for mode in MODES for lang in LANGUAGES for width in WIDTHS}
+    return (report["browser_completed"] and report["server_stopped"]
+            and report["canonical_unchanged"] and not report["external_requests"]
+            and len(cells) == 28
+            and {(row["mode"], row["language"], row["width"]) for row in cells} == expected
+            and all(row["result"] == "PASS" and
+                    (not report["include_productivity"] or
+                     row.get("source_surfaces") == "AUTOMATIC_SYNTHETIC_PASS") for row in cells))
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -107,6 +159,7 @@ def main():
     parser.add_argument("--chromium", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--include-productivity", action="store_true")
     options = parser.parse_args()
     # Resolving the venv interpreter symlink would silently drop its environment.
     runtime, work = options.runtime.absolute(), options.work.resolve()
@@ -123,13 +176,15 @@ def main():
     root = work / "personal"
     report = {"schema": "concordia-personal-browser/v1", "result": "UNKNOWN", "cells": [],
               "external_requests": [], "manual": "DEFERRED_BY_MAINTAINER / NOT_RUN",
+              "include_productivity": options.include_productivity, "browser_completed": False,
+              "server_stopped": False, "canonical_unchanged": False,
               "commit": head, "host": platform.platform()}
     server = None
     before = None
-    browser_completed = False
     instance = root / "Synthetic Space"
     try:
-        prepared = subprocess.run(candidate_command(runtime, core, PREPARE, root), check=False,
+        prepared = subprocess.run(candidate_command(runtime, core, PREPARE, root,
+                                  "yes" if options.include_productivity else "no"), check=False,
                                   capture_output=True, text=True, timeout=180)
         (work / "native.json").write_text(prepared.stdout, encoding="utf-8")
         (work / "preparation.log").write_text(prepared.stderr, encoding="utf-8")
@@ -166,11 +221,11 @@ def main():
 
                 context.route("**/*", route)
                 page = context.new_page()
-                for mode in ("current", "preview"):
+                for mode in MODES:
                     subprocess.run(candidate_command(runtime, core, MODE, root, mode), check=True,
                                    capture_output=True, timeout=15)
-                    for language in ("en", "it", "de", "es", "fr", "pt", "ro"):
-                        for width in (1280, 320):
+                    for language in LANGUAGES:
+                        for width in WIDTHS:
                             cell = {"mode": mode, "language": language, "width": width,
                                     "result": "UNKNOWN"}
                             report["cells"].append(cell)
@@ -198,6 +253,26 @@ def main():
                                 assert response.status == 200
                                 page.go_back()
                                 assert page.locator("#search-query").input_value() == "PROVELUME"
+                                if options.include_productivity:
+                                    response = page.goto(
+                                        origin + "/google/connect?lang=" + language)
+                                    assert response.status == 200
+                                    capability = page.locator('select[name="capability"]').first
+                                    capability.select_option("calendar")
+                                    assert capability.input_value() == "calendar"
+                                    assert page.locator('option[value="calendar"]').count() >= 1
+                                    response = page.goto(origin + "/objects/" + fixture[
+                                        "provider_object_id"] + "?lang=" + language)
+                                    assert response.status == 200
+                                    assert page.locator("#connector-readonly").is_visible()
+                                    assert page.locator('a[href*="/edit?"]').count() == 0
+                                    object_text = page.locator("main").inner_text()
+                                    assert "Synthetic calendar example" in object_text
+                                    assert "2026-11-07" in object_text
+                                    assert "objects.field.starts_on" not in page.content()
+                                    assert page.evaluate("document.documentElement.scrollWidth <= "
+                                                        "document.documentElement.clientWidth")
+                                    cell["source_surfaces"] = "AUTOMATIC_SYNTHETIC_PASS"
                                 image = work / f"{mode}-{language}-{width}.png"
                                 page.screenshot(path=str(image), full_page=True)
                                 cell.update(result="PASS", screenshot=image.name,
@@ -205,24 +280,26 @@ def main():
                             except Exception as error:
                                 cell.update(result="FAIL", error=type(error).__name__)
                 browser.close()
-        browser_completed = True
+        report["browser_completed"] = True
     finally:
-        if server is not None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=5)
-        if before is not None:
-            try:
-                report["canonical_unchanged"] = canonical_manifest(instance) == before
-            except OSError:
-                report["canonical_unchanged"] = False
-            report["result"] = ("PASS" if browser_completed and len(report["cells"]) == 28 and all(
-                row["result"] == "PASS" for row in report["cells"])
-                and not report["external_requests"] and report["canonical_unchanged"] else "FAIL")
-        (work / "browser.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        try:
+            if server is not None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=5)
+                report["server_stopped"] = True
+            if before is not None and report["server_stopped"]:
+                try:
+                    report["canonical_unchanged"] = canonical_manifest(instance) == before
+                except OSError:
+                    report["canonical_unchanged"] = False
+        finally:
+            report["result"] = "PASS" if browser_passed(report) else "FAIL"
+            (work / "browser.json").write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0 if report["result"] == "PASS" else 2
 
 

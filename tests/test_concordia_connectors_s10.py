@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 from provelume import cli
+from provelume.productivity_connectors import preview_digest
 from provelume.productivity_contract import (
     ProductivityError,
     ReadCredential,
@@ -198,14 +199,14 @@ def test_preview_checks_budget_after_final_fingerprint(
     authority = manager.authority(source, "task_read")
     before = instance.store.knowledge_fingerprint()
 
-    def finish_fingerprint(value, **options):
-        digest = fingerprint(value, **options)
-        if isinstance(value, list) and value and value[-1] == "sync-complete":
-            preview_clock.elapsed = elapsed
-            preview_clock.cancelled = cancel
+    def finish_fingerprint(value):
+        digest = preview_digest(value)
+        assert value["checkpoint"] == "sync-complete"
+        preview_clock.elapsed = elapsed
+        preview_clock.cancelled = cancel
         return digest
 
-    monkeypatch.setattr("provelume.productivity_connectors.fingerprint", finish_fingerprint)
+    monkeypatch.setattr("provelume.productivity_connectors.preview_digest", finish_fingerprint)
     adapter = Adapter()
     options = {"expected_authority": authority["sha256"],
                "cancelled": lambda: preview_clock.cancelled}

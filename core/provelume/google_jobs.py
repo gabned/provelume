@@ -99,7 +99,10 @@ class GoogleJobManager:
         # Publish only a completed adapter; failed construction remains retryable.
         with self._adapter_lock:
             if self._adapter is None:
-                self._adapter = GoogleApiAdapter()
+                from .google_credentials import GoogleCredentialVault
+
+                self._adapter = GoogleApiAdapter(vault=GoogleCredentialVault(
+                    forbidden_root=self.store.paths.root))
             return self._adapter
 
     @adapter.setter
@@ -263,6 +266,17 @@ class GoogleJobManager:
             },
         }
 
+    def _read_job_request(self, job: Mapping[str, Any]) -> dict[str, Any]:
+        job_id = str(job["id"])
+        request = self._read_json(self.requests / f"{job_id}.json")
+        if (
+            request.get("job_id") != job_id
+            or request.get("source_id") != str(job["scope"]["id"])
+            or type(request.get("capability_revision")) is not int
+        ):
+            raise GoogleContractError("google_input_changed", "Google intake request changed")
+        return request
+
     def _request_for_job(self, job: Mapping[str, Any]) -> dict[str, Any]:
         job_id = str(job["id"])
         source_id = str(job["scope"]["id"])
@@ -273,12 +287,10 @@ class GoogleJobManager:
                     "google_internal_error", "Google intake request is missing"
                 )
             self._write_immutable(path, self._request_record(job_id, source_id, GoogleLimits()))
-        request = self._read_json(path)
+        request = self._read_job_request(job)
         current = self.sources.configuration_fingerprints(source_id)
         if (
-            request.get("job_id") != job_id
-            or request.get("source_id") != source_id
-            or request.get("source_fingerprint") != current["source"]
+            request.get("source_fingerprint") != current["source"]
             or request.get("capability_fingerprint") != current["capability"]
             or request.get("capability_revision") != current["capability_revision"]
             or request.get("cursor_revision") != current["cursor_revision"]
@@ -323,6 +335,7 @@ class GoogleJobManager:
         status: str,
         progress: Mapping[str, int],
         error_codes: Sequence[str] = (),
+        network_used: bool = True,
     ) -> dict[str, Any]:
         value = {
             "schema_version": GOOGLE_JOB_SCHEMA_VERSION,
@@ -336,13 +349,16 @@ class GoogleJobManager:
                 code for code in dict.fromkeys(error_codes) if code in GOOGLE_ERROR_CODES
             ],
             "updated_at": utc_now(),
-            "network_used": True,
+            "network_used": network_used,
             "provider_write": False,
             "private_content_recorded": False,
             "build_commit": current_build_info().get("commit"),
             "limits": dict(request["limits"]),
             "execution_adapter": (
-                "google_rest" if type(self.adapter) is GoogleApiAdapter else "synthetic"
+                ("google_calendar_rest" if getattr(self, "calendar_api", None) is None
+                 else "synthetic")
+                if request["capability"] == "calendar" else (
+                    "google_rest" if type(self.adapter) is GoogleApiAdapter else "synthetic")
             ),
             "real_google_qualified": False,
         }
@@ -597,6 +613,10 @@ class GoogleJobManager:
             )
         job_id = str(job["id"])
         request = self._request_for_job(job)
+        if request["capability"] == "calendar":
+            from .google_calendar import execute_calendar_job
+
+            return execute_calendar_job(self, job, request, checkpoint=checkpoint)
         limits = GoogleLimits.from_mapping(request["limits"])
         instance, capability, source = self.sources.effective_execution_context(
             str(request["source_id"])

@@ -9,7 +9,31 @@ import pytest
 
 from provelume.paths import native_path
 from provelume.personal_qualification import _canonical
-from scripts.qualify_concordia_personal_browser import candidate_command, canonical_manifest
+from scripts.qualify_concordia_personal_browser import (
+    browser_passed,
+    candidate_command,
+    canonical_manifest,
+)
+
+
+def test_productivity_browser_requires_calendar_evidence_for_every_cell_and_shutdown():
+    cells = [{"mode": mode, "language": language, "width": width, "result": "PASS"}
+             for mode in ("current", "preview")
+             for language in ("en", "it", "de", "es", "fr", "pt", "ro")
+             for width in (1280, 320)]
+    report = {"cells": cells, "external_requests": [], "canonical_unchanged": True,
+              "browser_completed": True, "server_stopped": True, "include_productivity": False}
+    assert browser_passed(report)
+    report["include_productivity"] = True
+    for cell in cells[:-1]:
+        cell["source_surfaces"] = "AUTOMATIC_SYNTHETIC_PASS"
+    assert not browser_passed(report)
+    cells[-1]["source_surfaces"] = "AUTOMATIC_SYNTHETIC_PASS"
+    assert browser_passed(report)
+    assert not browser_passed({**report, "cells": [*cells[:-1], cells[0]]})
+    for field in ("browser_completed", "server_stopped", "canonical_unchanged"):
+        assert not browser_passed({**report, field: False})
+    assert not browser_passed({**report, "external_requests": ["https://example.invalid/fixture"]})
 
 
 @pytest.mark.parametrize("observer", [_canonical, canonical_manifest], ids=["personal", "browser"])
