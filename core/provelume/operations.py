@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 from uuid import uuid4
 
+from .paths import native_path
 from .storage import InstanceStore, utc_now
 
 OPERATION_SCHEMA_VERSION = 1
@@ -236,7 +237,7 @@ class OperationLedger:
     def get_record(self, operation_id: str) -> OperationRecord | None:
         if _OPERATION_ID.fullmatch(operation_id) is None:
             return None
-        path = self.records / f"{operation_id}.json"
+        path = native_path(self.records / f"{operation_id}.json")
         if not path.is_file():
             return None
         try:

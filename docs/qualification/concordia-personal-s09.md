@@ -5,7 +5,9 @@ The ordered early-development authority is recorded in
 This candidate inherits the exact S07/S08 histories named in the
 [complete manifest](../architecture/concordia-step-0.md). Neither predecessor is
 accepted by this qualification. Their CPU findings and original experiment
-results remain authoritative under their existing owners.
+results remain authoritative under their existing owners. The S08 owner recorded
+[acceptance on main `1679ed2`](https://github.com/gabned/provelume/pull/478#issuecomment-7262089829).
+The S09 candidate includes main `7a70d8ab3f634bc029227e527334ad08f94a2714`.
 
 `personal-qualify` is an explicit diagnostic command for a **new synthetic target**.
 It uses the actual setup coordinator, scheduler, ingestion, search, templates,
@@ -26,6 +28,12 @@ is not an installed, browser, platform or human PASS. The command reports those
 rows explicitly as NOT_RUN. Browser/installer/offline jobs must record their own
 exact source, executable/artifact hashes, environment and original outcomes.
 
+On Windows the transit case selects a synthetic root long enough for generated
+scheduler and OCR filenames to exceed 260 characters. Both retention modes
+verify the selected new input, the excluded backlog, the sentinel and the
+restored canonical files. The backup regression also opens the ZIP directly,
+checks the named payload bytes and compares them with the extracted file.
+
 The support reference remains Windows 11 25H2 x64 Home and Pro, with distinct
 unobserved rows. The maintainer's selected manual profile is his existing
 Windows 11 Pro 25H2 production PC; Home hosts, VMs and additional accounts are
@@ -39,14 +47,16 @@ personal qualification. No intermediate installation is requested.
 The rendered Chromium driver is
 `scripts/qualify_concordia_personal_browser.py --runtime .venv/bin/python
 --chromium /usr/bin/chromium --work .agent/<new-evidence-directory> --commit <exact-head>`.
-It requires a clean candidate, creates its own synthetic target/server/profile,
+It requires a clean candidate, loads the application from that checkout for
+preparation, server and mode changes, creates its own synthetic target/server/profile,
 blocks Service Workers and external browser requests, and retains every cell,
-screenshots, native report and server log. Current/Cura × seven languages ×
+screenshots, native report and server log. It compares the complete set of
+canonical file paths and their digests before startup and after server shutdown.
+Current/Cura × seven languages ×
 1280/320px exercise actual filter removal, keyboard focus, invalid-date recovery,
 Document and Back. This qualifies automated Chromium on the recorded host only.
 The offline interception boundary follows the
 [official Playwright documentation](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-route).
-The permanent installed OCR job uses `personal-qualify --ocr-ready` for both
-retention modes on the exact installed candidate and retains its embedded source,
-kit fingerprint and separate automatic report. No existing successful installer
-or earlier source report is transferred to this candidate.
+The permanent installed OCR job exercises keep and transit with OCR deferred
+and with OCR ready on the same installed candidate. Each trial has its own
+synthetic target and report. The OCR-ready trials use the exact kit fingerprint.
