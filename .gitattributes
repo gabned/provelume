@@ -6,3 +6,5 @@
 *.yaml text eol=lf
 *.md text eol=lf
 core/provelume/runtime_notices/qwen35-LICENSE.txt -text
+# The upstream iCalendar notice has seven-character RST heading underlines.
+core/provelume/runtime_notices/icalendar-7.3.0-LICENSE.rst conflict-marker-size=32
