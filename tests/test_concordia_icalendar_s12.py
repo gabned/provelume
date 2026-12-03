@@ -103,6 +103,29 @@ def test_bounded_file_read_rejects_growth_and_closes_stream(tmp_path, monkeypatc
     assert requested == [4, "closed"]
 
 
+def test_bounded_file_read_compares_change_times_from_the_same_source(tmp_path, monkeypatch):
+    path = tmp_path / "feed.ics"
+    path.write_bytes(b"abc")
+    selected = path.lstat()
+    opened = SimpleNamespace(
+        st_dev=selected.st_dev,
+        st_ino=selected.st_ino,
+        st_size=selected.st_size,
+        st_mtime_ns=selected.st_mtime_ns,
+        st_birthtime_ns=getattr(selected, "st_birthtime_ns", selected.st_ctime_ns),
+        st_ctime_ns=selected.st_ctime_ns + 100,
+    )
+    changed = deepcopy(opened)
+    changed.st_ctime_ns += 100
+    snapshots = iter((opened, opened, opened, changed))
+    monkeypatch.setattr(icalendar_feeds, "os", SimpleNamespace(fstat=lambda _fd: next(snapshots)))
+    assert icalendar_feeds.read_local_file(path, tmp_path / "instance", maximum=3,
+                                          deadline=time.monotonic() + 2) == b"abc"
+    with pytest.raises(ProductivityError, match="stale"):
+        icalendar_feeds.read_local_file(path, tmp_path / "instance", maximum=3,
+                                       deadline=time.monotonic() + 2)
+
+
 def test_https_location_file_accepts_exact_size_limit(journey, tmp_path, monkeypatch, capsys):
     instance, manager, vault = journey
     path = tmp_path / "feed.json"

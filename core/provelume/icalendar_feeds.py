@@ -39,7 +39,12 @@ def _local_path(value, forbidden):
 def read_local_file(value, forbidden, *, maximum, deadline):
     """Read an unchanged regular file without blocking on a special file."""
     def signature(info):
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        # Windows path and descriptor stats can report different meanings for ctime.
+        stamp = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, stamp)
+
+    def unchanged(before, after):
+        return signature(before) == signature(after) and before.st_ctime_ns == after.st_ctime_ns
 
     path = _local_path(value, forbidden)
     try:
@@ -50,14 +55,15 @@ def read_local_file(value, forbidden, *, maximum, deadline):
         expected = signature(selected)
         with open_local_file(path) as stream:
             descriptor = stream.fileno()
-            require(signature(os.fstat(descriptor)) == expected, "stale")
+            opened = os.fstat(descriptor)
+            require(signature(opened) == expected, "stale")
             require(time.monotonic() < deadline, "deadline")
             raw = stream.read(selected.st_size + 1)
             require(len(raw) <= maximum, "limit")
-            require(len(raw) == selected.st_size and signature(os.fstat(descriptor)) == expected,
+            require(len(raw) == selected.st_size and unchanged(opened, os.fstat(descriptor)),
                     "stale")
             current = _local_path(path, forbidden).lstat()
-            require(stat.S_ISREG(current.st_mode) and signature(current) == expected, "stale")
+            require(stat.S_ISREG(current.st_mode) and unchanged(selected, current), "stale")
             require(time.monotonic() < deadline, "deadline")
             return raw
     except (OSError, MaintenanceTargetError):
