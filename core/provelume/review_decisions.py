@@ -12,6 +12,7 @@ from typing import Any
 
 from .action_center_model import bounded_json, digest, json_bytes, request_identifier, revision
 from .instance_lifecycle import InstanceLifecycleManager
+from .paths import long_path_for_io
 from .review_effects import (
     ABSENT,
     MAX_ENTRY_BYTES,
@@ -42,7 +43,7 @@ def checked_path(store, relative: str) -> Path:
         if part is not None:
             current = current / part
         try:
-            observed = current.lstat()
+            observed = long_path_for_io(current).lstat()
         except (FileNotFoundError, NotADirectoryError):
             continue
         # Observe each component once, without following links or caching it
@@ -57,7 +58,7 @@ def checked_path(store, relative: str) -> Path:
 
 
 def read_bytes(store, relative: str, *, maximum: int = MAX_ENTRY_BYTES) -> bytes | None:
-    path = checked_path(store, relative)
+    path = long_path_for_io(checked_path(store, relative))
     try:
         try:
             observed = path.lstat()

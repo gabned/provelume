@@ -25,6 +25,12 @@ contain neither secrets nor grant references. Legacy explicit external reference
 remain readable. A failed link/CAS publication preserves the previous owned grant;
 the new grant is discarded without overwriting a newer device link.
 
+Disconnect and project revocation remove the grant they observed. A completed
+reauthorization keeps its device link when an earlier project revocation returns.
+A token refresh replaces its original vault record only while that record still
+matches. Processes sharing the system vault coordinate these local updates through
+an empty, user-scoped lock file. The provider request runs outside that lock.
+
 ## Bounded acquisition and source completeness
 
 Calendar uses fixed Google HTTPS origins and GET requests. Event pages retain
@@ -34,6 +40,10 @@ also retain their request limits, with the stricter shared 200-item/2 MiB page,
 8 MiB session and 60-second admission deadline. Unsupported/oversized/malformed
 responses fail visibly. No retry, automatic 410 reset or hidden extra backfill is
 performed. A transport timeout remains a failure, never successful completeness.
+
+The session byte limit includes event pages and calendar time-zone metadata.
+Calendar run receipts record an admission failure before the first outbound
+request with `network_used=false`. Synthetic reads keep their own adapter identity.
 
 Continuation pages use the same query, `singleEvents=false`, `showDeleted=true`
 and sticky page size. The terminal `nextSyncToken` is required before publishing a

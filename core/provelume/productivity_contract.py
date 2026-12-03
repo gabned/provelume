@@ -19,7 +19,8 @@ MAX_RECORD_BYTES = 1024 * 1024
 MAX_CURSOR_BYTES = 8192
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 MAX_SESSION_BYTES = 8 * 1024 * 1024
-READ_CAPABILITIES = frozenset({"calendar_read", "task_read"})
+ITEM_KIND_BY_CAPABILITY = {"calendar_read": "calendar_event", "task_read": "task"}
+READ_CAPABILITIES = frozenset(ITEM_KIND_BY_CAPABILITY)
 
 
 class ProductivityError(ValueError):
@@ -163,16 +164,25 @@ class ReadPage:
     response: bytes | None = field(default=None, repr=False)
     snapshot_mode: str = "full"
 
-    def validate(self):
+    def validate(self, *, capability=None):
+        if capability is not None:
+            require(type(capability) is str and capability in READ_CAPABILITIES, "unsupported")
         require(type(self.items) is tuple and len(self.items) <= MAX_PAGE_ITEMS, "limit")
         for item in self.items:
             validate_item(item)
+            require(capability is None or item["kind"] == ITEM_KIND_BY_CAPABILITY[capability],
+                    "unsupported")
         fingerprint(self.items, maximum=MAX_PAGE_BYTES)
         identities = [item["remote_id"] for item in self.items]
         require(len(identities) == len(set(identities)), "duplicate")
         for cursor in (self.next_cursor, self.checkpoint):
             if cursor is not None:
                 text(cursor, MAX_CURSOR_BYTES)
+                try:
+                    cursor_bytes = cursor.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ProductivityError() from None
+                require(len(cursor_bytes) <= MAX_CURSOR_BYTES, "limit")
         require(not (self.next_cursor is not None and self.checkpoint is not None))
         require(self.media_type in {"application/json", "text/calendar"})
         require(type(self.originals) is tuple and (not self.originals

@@ -21,6 +21,7 @@ from .connectors import ConnectorManager
 from .google_credentials import GoogleCredentialVault
 from .icalendar_worker import MAX_FEED_BYTES, MAX_OUTPUT_BYTES, _zone
 from .instance_lifecycle import InstanceLifecycleManager
+from .maintenance_local_files import MaintenanceTargetError, open_local_file
 from .productivity_connectors import ProductivityConnectors
 from .productivity_contract import ProductivityError, ReadPage, fingerprint, require, text
 from .productivity_intake import ProductivityIntake
@@ -33,6 +34,40 @@ def _local_path(value, forbidden):
             "location")
     require(not path.resolve().is_relative_to(forbidden.resolve()), "location")
     return path
+
+
+def read_local_file(value, forbidden, *, maximum, deadline):
+    """Read an unchanged regular file without blocking on a special file."""
+    def signature(info):
+        # Windows path and descriptor stats can report different meanings for ctime.
+        stamp = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, stamp)
+
+    def unchanged(before, after):
+        return signature(before) == signature(after) and before.st_ctime_ns == after.st_ctime_ns
+
+    path = _local_path(value, forbidden)
+    try:
+        require(time.monotonic() < deadline, "deadline")
+        selected = path.lstat()
+        require(stat.S_ISREG(selected.st_mode), "location")
+        require(selected.st_size <= maximum, "limit")
+        expected = signature(selected)
+        with open_local_file(path) as stream:
+            descriptor = stream.fileno()
+            opened = os.fstat(descriptor)
+            require(signature(opened) == expected, "stale")
+            require(time.monotonic() < deadline, "deadline")
+            raw = stream.read(selected.st_size + 1)
+            require(len(raw) <= maximum, "limit")
+            require(len(raw) == selected.st_size and unchanged(opened, os.fstat(descriptor)),
+                    "stale")
+            current = _local_path(path, forbidden).lstat()
+            require(stat.S_ISREG(current.st_mode) and unchanged(selected, current), "stale")
+            require(time.monotonic() < deadline, "deadline")
+            return raw
+    except (OSError, MaintenanceTargetError):
+        raise ProductivityError("local_io") from None
 
 
 def _origin(url):
@@ -71,23 +106,31 @@ def _fetch_https_direct(location, deadline):
             require(response.headers.get_content_type() in {"text/calendar", "application/ics",
                     "application/octet-stream", "text/plain"}, "response")
             declared = response.headers.get("Content-Length")
+            expected = None
             if declared is not None:
-                require(len(response.headers.get_all("Content-Length")) == 1, "response")
-                require(declared.isdecimal() and int(declared) <= MAX_FEED_BYTES, "limit")
+                require(len(response.headers.get_all("Content-Length")) == 1
+                        and response.headers.get("Transfer-Encoding") is None, "response")
+                require(declared.isdecimal(), "limit")
+                expected = int(declared)
+                require(expected <= MAX_FEED_BYTES, "limit")
             chunks, size = [], 0
             while True:
                 require(time.monotonic() < deadline, "deadline")
+                # HTTPResponse closes its stream when the declared body is read.
+                if size == expected:
+                    break
                 sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
                 require(sock is not None, "unsupported")
                 sock.settimeout(min(30, deadline - time.monotonic()))
                 chunk = response.read1(min(65536, MAX_FEED_BYTES + 1 - size))
                 require(time.monotonic() < deadline, "deadline")
                 if not chunk:
-                    require(declared is None or int(declared) == size, "incomplete")
-                    return b"".join(chunks)
+                    break
                 chunks.append(chunk)
                 size += len(chunk)
                 require(size <= MAX_FEED_BYTES, "limit")
+            require(expected is None or expected == size, "incomplete")
+            return b"".join(chunks)
     except HTTPError as error:
         code = "authorization_required" if error.code in {401, 403} else (
             "rate_limited" if error.code == 429 else "response")
@@ -286,21 +329,8 @@ class IcalendarFeeds:
         if location["kind"] == "https":
             self.network_used = self.transport is fetch_https
             return self.transport(location, deadline)
-        path = _local_path(location["location"], self.store.paths.root)
-        try:
-            with path.open("rb") as stream:
-                before = os.fstat(stream.fileno())
-                require(stat.S_ISREG(before.st_mode) and before.st_size <= MAX_FEED_BYTES, "limit")
-                raw = stream.read(MAX_FEED_BYTES + 1)
-                after = os.fstat(stream.fileno())
-                _local_path(path, self.store.paths.root)
-                require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                        == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-                        and path.stat().st_ino == after.st_ino, "stale")
-                require(time.monotonic() < deadline, "deadline")
-                return raw
-        except OSError:
-            raise ProductivityError("local_io") from None
+        return read_local_file(location["location"], self.store.paths.root,
+                               maximum=MAX_FEED_BYTES, deadline=deadline)
 
     def preview(self, source_id, *, scheduled=False, cancelled=lambda: False):
         authority = self.host.authority(source_id, "calendar_read", scheduled=scheduled)

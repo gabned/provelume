@@ -340,14 +340,22 @@ class GoogleSourceManager:
         return self.instance_view(connector_instance_id)["capabilities"][selected]
 
     def mark_reauthorization_required(
-        self, connector_instance_id: str, capability: str, *, code: str
+        self, connector_instance_id: str, capability: str, *, code: str,
+        expected_revision: int | None = None,
     ) -> None:
+        instance_id = require_identifier(connector_instance_id, "instance")
         selected = normalise_capability(capability)
-        record = self._instance_record(connector_instance_id)
-        item = dict(record["capabilities"][selected])
-        now = utc_now()
-        item.update(
-            {
+        with self.connectors.policy_commit_guard(purpose="google-authorization-expired"):
+            record = self._instance_record(instance_id)
+            item = record["capabilities"][selected]
+            if expected_revision is not None and (
+                item["revision"] != expected_revision
+                or item["authorization_status"] != "authorized"
+            ):
+                return
+            now = utc_now()
+            updated = {
+                **item,
                 "state": "disabled",
                 "authorization_status": "reauthorization_required",
                 "credential_reference": None,
@@ -358,14 +366,11 @@ class GoogleSourceManager:
                     "checked_at": now,
                 },
             }
-        )
-        self._write_instance_record(
-            {
-                **record,
-                "capabilities": {**record["capabilities"], selected: item},
-                "updated_at": now,
-            }
-        )
+            self.store._atomic_json(
+                self.instances / f"{instance_id}.json",
+                {**record, "capabilities": {**record["capabilities"], selected: updated},
+                 "updated_at": now},
+            )
 
     def capability_record(
         self,

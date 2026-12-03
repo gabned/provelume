@@ -23,6 +23,11 @@ def test_personal_native_offline_error_recovery_and_backup(tmp_path, monkeypatch
 
     monkeypatch.setattr(socket.socket, "connect", local_only)
     root = tmp_path / "personal"
+    if retention == "transit":
+        # Use an ordinary Windows path long enough for the durable scheduler
+        # and OCR request filenames to cross the 260-character boundary.
+        padding = max(0, 182 - len(str(root)))
+        root = root.with_name(root.name + "x" * padding)
     report = qualify_personal(root, retention=retention)
     assert report["result"] == "PASS"
     assert len(report["search_routes"]) == 70
