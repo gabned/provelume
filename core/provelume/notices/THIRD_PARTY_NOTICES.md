@@ -75,6 +75,7 @@ Direct runtime dependencies in the current Python package include:
 | Component | Purpose | License |
 | --- | --- | --- |
 | FastAPI | Knowledge API and web routing | MIT |
+| OpenTelemetry API | Logging API compatibility for FastAPI | Apache-2.0 |
 | Jinja2 | server-side Knowledge Browser templates | BSD-3-Clause |
 | pypdf | local PDF text extraction | BSD-3-Clause |
 | PyYAML | Instance configuration | MIT |

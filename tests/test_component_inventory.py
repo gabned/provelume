@@ -22,6 +22,7 @@ VERSIONS = {
     "fastapi": "0.141.1",
     "jinja2": "3.1.6",
     "icalendar": "7.3.0",
+    "opentelemetry-api": "1.45.2",
     "python-dateutil": "4.0.0",
     "pypdf": "6.16.2",
     "pyyaml": "6.0.3",
@@ -69,6 +70,7 @@ def test_inventory_covers_component_classes_and_keeps_states_distinct() -> None:
     assert rows["provelume.core"]["status"] == "installed"
     assert rows["provelume.core"]["pinned"] is True
     assert rows["python.fastapi"]["pinned"] is False
+    assert rows["python.opentelemetry-api"]["status"] == "installed"
     assert rows["runtime.cpython"]["status"] == "installed"
     assert rows["ui.lucide"]["status"] == "installed"
     assert rows["ui.lucide"]["effective_version"] == "1.45.0"
