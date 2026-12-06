@@ -7,7 +7,9 @@ from each immutable source. Only this external driver supplies instrumentation.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextvars
+import gzip
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ import re
 import selectors
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -641,6 +644,20 @@ def observe_span(original, name, clock=None):
     return wrapped
 
 
+def observe_capture_commit(original, acquire_locked, clock):
+    observed = observe_span(original, "commit", clock)
+    acquire_code = acquire_locked.__code__
+
+    def wrapped(*args, **kwargs):
+        context = CURRENT.get()
+        if (context is not None and context.get("active_operation") == "process"
+                and sys._getframe(1).f_code is acquire_code):
+            return observed(*args, **kwargs)
+        return original(*args, **kwargs)
+
+    return wrapped
+
+
 class PrefixStop(BaseException):
     """Let the unchanged qualifier finalize its partial report and native cleanup."""
     def __init__(self, reason, evidence=None):
@@ -686,7 +703,9 @@ def prefix_environment():
 
 def worker(source, artifacts, output, mode="legacy", placement=None,
            inherited_affinity=None, tracer_cpu=None, pool_accounting=False, pool_prefix=False,
-           caller_spans=False, clock_only=False):
+           caller_spans=False, clock_only=False, *, capture_commit_span=False):
+    if capture_commit_span and not clock_only:
+        raise ValueError("capture commit span requires clock-only collection")
     if clock_only and (not caller_spans or pool_accounting or pool_prefix
                        or mode != "boundary" or placement is not None
                        or inherited_affinity is not None or tracer_cpu is not None):
@@ -823,6 +842,10 @@ def worker(source, artifacts, output, mode="legacy", placement=None,
                 for name in ("_prepare", "_publish_entries", "_shutdown_pool"):
                     stack.enter_context(patch.object(AtomicInstanceCommit, name,
                         observe_span(getattr(AtomicInstanceCommit, name), name, clock)))
+                if capture_commit_span:
+                    stack.enter_context(patch.object(AtomicInstanceCommit, "commit",
+                        observe_capture_commit(AtomicInstanceCommit.commit,
+                                               CaptureAdapter._acquire_locked, clock)))
             if pool_prefix:
                 from provelume.ai_model_store import ModelStore
 
@@ -904,18 +927,19 @@ def verify_digest_accounting(output, expected_probes=25):
             "pool_tasks": pool_count}
 
 
-def method_span_errors(rows):
+def method_span_errors(rows, *, capture_commit_span=False):
     """Require complete same-caller spans inside every original operation."""
     errors = []
+    expected = ["_prepare", "_publish_entries", "_shutdown_pool"]
+    process_expected = [*expected, "commit"] if capture_commit_span else expected
     for row in rows:
         spans = row.get("spans", [])
-        if sorted(s["span"] for s in spans) != sorted(
-                ["_prepare", "_publish_entries", "_shutdown_pool"] * 2):
+        if sorted(s["span"] for s in spans) != sorted([*expected, *process_expected]):
             errors.append("direct method spans incomplete")
             break
         operations = {op["operation"]: op for op in row["operations"]}
         if any(sorted(s["span"] for s in spans if s["operation"] == name)
-               != ["_prepare", "_publish_entries", "_shutdown_pool"] for name in operations):
+               != (process_expected if name == "process" else expected) for name in operations):
             errors.append("transaction span sequence incomplete")
         for span in spans:
             operation = operations.get(span["operation"])
@@ -925,16 +949,25 @@ def method_span_errors(rows):
                     or not operation["before"]["monotonic_ns"] <= before["monotonic_ns"]
                     <= after["monotonic_ns"] <= operation["after"]["monotonic_ns"]):
                 errors.append("direct span caller or interval mismatch")
+        if capture_commit_span:
+            commit = next(span for span in spans if span["span"] == "commit")
+            for span in spans:
+                if span["operation"] == "process" and not (
+                    commit["before"]["monotonic_ns"] <= span["before"]["monotonic_ns"]
+                    <= span["after"]["monotonic_ns"] <= commit["after"]["monotonic_ns"]
+                ):
+                    errors.append("direct span outside capture commit")
     return errors
 
 
-def verify_caller_collection(output, *, clock_only):
-    """Validate light observations without inventing absent kernel counters."""
+def _caller_collection_rows(output, *, clock_only, capture_commit_span):
+    if capture_commit_span and not clock_only:
+        raise ValueError("capture commit span requires clock-only collection")
     rows = [json.loads(line) for line in
             (output / "probe-accounting.jsonl").read_text().splitlines()]
     if [r["probe_id"] for r in rows] != list(range(1, 26)):
         raise ValueError("caller_probe_collection_incomplete")
-    if method_span_errors(rows):
+    if method_span_errors(rows, capture_commit_span=capture_commit_span):
         raise ValueError("caller_method_collection_incomplete")
     for row in rows:
         if sorted(op["operation"] for op in row["operations"]) != ["process", "submit"]:
@@ -961,7 +994,18 @@ def verify_caller_collection(output, *, clock_only):
         if clock_only and any("boundary_before" in op or "boundary_after" in op
                               for op in row["operations"]):
             raise ValueError("clock_only_boundary_contract_changed")
+    return rows
+
+
+def verify_caller_collection(output, *, clock_only, capture_commit_span=False):
+    """Validate light observations without inventing absent kernel counters."""
+    rows = _caller_collection_rows(output, clock_only=clock_only,
+                                   capture_commit_span=capture_commit_span)
     report = json.loads((output / "report.json").read_text())
+    return _caller_collection_result(output, report, rows, clock_only=clock_only)
+
+
+def _caller_collection_result(output, report, rows, *, clock_only):
     if (report.get("status") != "DIAGNOSTIC_ONLY"
             or report.get("qualification_eligible") is not False
             or "instrumented_evaluated_status" not in report
@@ -975,9 +1019,94 @@ def verify_caller_collection(output, *, clock_only):
     if not exits or not all(exits.values()):
         raise ValueError("caller_native_exit_unobserved")
     return {"status": "CALLER_COLLECTION_COMPLETE", "probes": 25, "operations": 50,
-            "method_spans": 150, "qualification_eligible": False,
+            "method_spans": sum(len(row["spans"]) for row in rows), "qualification_eligible": False,
             "kernel_counters": "NOT_COLLECTED / CLOCK_ONLY" if clock_only else "RICH_BUNDLE",
             "native_exits": exits}
+
+
+def _clock_interval(span):
+    before, after = span["before"], span["after"]
+    return {"wall_ns": after["monotonic_ns"] - before["monotonic_ns"],
+            "thread_cpu_ns": after["thread_cpu_ns"] - before["thread_cpu_ns"]}
+
+
+def _clock_receipt_samples(samples, probes, count, caller):
+    if [row["sample"] for row in samples] != list(range(count)):
+        raise ValueError("incomplete S06 sample-to-span binding")
+    bound = []
+    for sample in samples:
+        timeline = sample["diagnostic_timeline"]
+        probe_id = timeline["probe_id"]
+        if (timeline != probes.get(probe_id) or timeline["caller"] != caller
+                or timeline["sample"] != sample["sample"]):
+            raise ValueError("incomplete S06 sample-to-span binding")
+        intervals = {op["operation"]: _clock_interval(op) for op in timeline["operations"]}
+        intervals.update({span["span"]: _clock_interval(span) for span in timeline["spans"]
+                          if span["operation"] == "process"})
+        score = {key: sample[key] for key in ("capture_seconds", "capture_submit_seconds",
+                                              "capture_process_seconds", "search_seconds")}
+        flags = {key: sample[key] for key in (
+            "preserved", "search_found", "product_dispatch_blocked", "worker_observed",
+        ) if key in sample}
+        bound.append({"probe_id": probe_id, "sample": sample["sample"], "intervals": intervals,
+                      "score_seconds": score, "flags": flags})
+    return bound
+
+
+def _save_clock_receipt(output, report, probes, idle, deterministic_busy, busy):
+    # Project the original evaluator's thresholds without changing its verdict.
+    limits = {key: min(1, 2 * statistics.median(row["score_seconds"][key] for row in idle) + 0.1)
+              for key in ("capture_seconds", "search_seconds")}
+    for row in (*deterministic_busy, *busy):
+        row["exceeds"] = [key for key, limit in limits.items() if row["score_seconds"][key] > limit]
+    all_commits = []
+    for row in probes.values():
+        commit, = [span for span in row["spans"] if span["span"] == "commit"]
+        all_commits.append({"probe_id": row["probe_id"], "caller": row["caller"],
+                            "sample": row["sample"], "tid": commit["before"]["tid"],
+                            **_clock_interval(commit)})
+    receipt = {"schema": 1, "source_commit": report["source_commit"],
+               "driver_sha256": report["diagnostic_driver_sha256"], "provenance": "DIAGNOSTIC_ONLY",
+               "qualification_eligible": False,
+               "deterministic_verdict": report["gates"]["deterministic"],
+               "s06_verdict": report["gates"]["s06_governed"],
+               "evaluator_verdict": report["instrumented_evaluated_status"],
+               "threshold_seconds": limits, "idle": idle, "deterministic_busy": deterministic_busy,
+               "s06": busy, "all_commits": all_commits}
+    raw = json.dumps(receipt, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    (output / "clock-receipt.json").write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    packed = base64.b64encode(gzip.compress(raw, mtime=0)).decode("ascii")
+    line = f"PV_S06_RECEIPT {digest} {packed}"
+    # The artifact keeps the full receipt even if it exceeds a bounded log tail.
+    print(line if len(line) <= 3400 else f"PV_S06_RECEIPT_ARTIFACT {digest}", flush=True)
+
+
+def finalize_clock_only(output, source_commit):
+    """Retain the sample evidence before returning the original status."""
+    rows = _caller_collection_rows(output, clock_only=True, capture_commit_span=True)
+    report = json.loads((output / "report.json").read_bytes())
+    if report["source_commit"] != source_commit:
+        raise ValueError("clock-only report has a different source")
+    if (report.get("status") != "DIAGNOSTIC_ONLY"
+            or report.get("qualification_eligible") is not False):
+        raise ValueError("clock-only receipt requires a diagnostic report")
+    probes = {row["probe_id"]: row for row in rows}
+    idle = _clock_receipt_samples(report["deterministic_idle"], probes, 3, "qualify_ai_runtime.py")
+    deterministic_busy = _clock_receipt_samples(
+        report["deterministic_busy"], probes, 3, "qualify_ai_runtime.py")
+    if len({row["probe_id"] for row in (*idle, *deterministic_busy)}) != 6:
+        raise ValueError("duplicate deterministic probe identity")
+    governed = report["s06"]["deterministic_busy"]
+    busy = _clock_receipt_samples(governed, probes, 6, "qualify_ai_jobs.py")
+    _save_clock_receipt(output, report, probes, idle, deterministic_busy, busy)
+    collection = _caller_collection_result(output, report, rows, clock_only=True)
+    if not all(row["worker_observed"] for row in governed):
+        raise ValueError("incomplete S06 sample-to-span binding")
+    collection["s06_governed"] = report["gates"]["s06_governed"]
+    collection["original_evaluator_result"] = report["instrumented_evaluated_status"]
+    write_json(output / "collection.json", collection)
+    return int(collection["original_evaluator_result"] != "PASS")
 
 
 def inspect_prefix(output):
@@ -1327,6 +1456,7 @@ def main():
     measurement.add_argument("--pool-prefix", action="store_true")
     measurement.add_argument("--caller-spans", action="store_true")
     measurement.add_argument("--clock-only", action="store_true")
+    measurement.add_argument("--capture-commit-span", action="store_true")
     measurement.add_argument("--placement",
                              choices=("same_logical", "smt_sibling", "portable_foreground"))
     measurement.add_argument("--inherited-affinity", type=lambda raw: set(map(int, raw.split(","))))
@@ -1346,6 +1476,9 @@ def main():
     observation = commands.add_parser("observe")
     observation.add_argument("--source", type=Path, required=True)
     observation.add_argument("--output", type=Path, required=True)
+    clock_result = commands.add_parser("clock-only-result")
+    clock_result.add_argument("--output", type=Path, required=True)
+    clock_result.add_argument("--source-commit", required=True)
     controlled = commands.add_parser("run")
     controlled.add_argument("--repository", type=Path, required=True)
     controlled.add_argument("--inputs", type=Path, required=True)
@@ -1367,7 +1500,8 @@ def main():
     elif args.command == "worker":
         worker(args.source.resolve(), args.artifacts.resolve(), args.output.resolve(), args.mode,
                args.placement, args.inherited_affinity, args.tracer_cpu, args.pool_accounting,
-               args.pool_prefix, args.caller_spans, args.clock_only)
+               args.pool_prefix, args.caller_spans, args.clock_only,
+               capture_commit_span=args.capture_commit_span)
     elif args.command == "observer-admission":
         admit_observer(args.repository.resolve(), args.source, args.output)
     elif args.command == "portable-topology":
@@ -1388,6 +1522,8 @@ def main():
             raise
     elif args.command == "observe":
         observe(args.source.resolve(), args.output.resolve())
+    elif args.command == "clock-only-result":
+        raise SystemExit(finalize_clock_only(args.output, args.source_commit))
     else:
         run(args.repository.resolve(), args.inputs.resolve(), args.output.resolve(), args.reverse,
             args.observer_study, args.placement_study, args.tracer_study,
