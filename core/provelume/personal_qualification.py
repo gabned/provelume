@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import stat
 from pathlib import Path
 from urllib.parse import urlencode
 
 from .ai_setup import AiSetup
 from .build_info import current_build_info
 from .instance_backup import extract_backup, verify_backup
+from .paths import native_path
 from .review_effects import ReviewUnavailable
 from .service import ProvelumeInstance
 from .setup_qualification import qualify_setup
@@ -19,11 +22,33 @@ from .web import create_app
 
 
 def _canonical(root):
-    paths = [root / "provelume.yml", root / "instance-manifest.json"]
-    for directory in ("knowledge", "originals"):
-        paths.extend(path for path in (root / directory).rglob("*") if path.is_file())
-    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in paths}
+    if os.name == "nt":
+        root = native_path(root)
+    pending = [(root, stat.S_IFDIR)]
+    manifest = {}
+    while pending:
+        path, expected = pending.pop()
+        info = path.lstat()
+        kind = stat.S_IFMT(info.st_mode)
+        if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or kind not in (stat.S_IFDIR, stat.S_IFREG)
+                or (expected is not None and expected != kind)):
+            raise OSError(f"Unexpected canonical entry: {path.relative_to(root)}")
+        if path == root:
+            required = {"provelume.yml": stat.S_IFREG, "instance-manifest.json": stat.S_IFREG,
+                        "knowledge": stat.S_IFDIR, "originals": stat.S_IFDIR}
+            names = {child.name for child in root.iterdir()
+                     if os.path.normcase(child.name) in required}
+            if names != required.keys():
+                raise OSError("Missing or misspelled canonical root entry")
+            pending.extend((root / name, kind) for name, kind in required.items())
+        elif kind == stat.S_IFDIR:
+            pending.extend((child, None) for child in path.iterdir())
+        else:
+            with path.open("rb") as source:
+                relative = path.relative_to(root).as_posix()
+                manifest[relative] = hashlib.file_digest(source, "sha256").hexdigest()
+    return manifest
 
 
 def qualify_personal(root, *, retention, ocr_required=False, languages=None,

@@ -26,6 +26,7 @@ from .maintenance_local_files import (
 )
 from .ocr_contract import require_ocr_available
 from .operations import OperationLedger
+from .paths import native_path
 from .review_effects import ReviewConflict, ReviewDenied, ReviewUnavailable
 from .scheduler_model import schedule_payload
 from .setup_progress import STEPS, SetupProgress, SetupProgressError
@@ -986,7 +987,7 @@ def setup_action_findings(store):
 
     findings = []
     try:
-        root = checked_path(store, ROOT)
+        root = native_path(checked_path(store, ROOT))
         if not root.exists():
             return findings
         allowed = {"prepare", "prepare-intents", "trial-intents", "apply", "active", "releases"}
@@ -1009,7 +1010,7 @@ def setup_action_findings(store):
                 total += path.stat().st_size
                 if total > 32 * 1024 * 1024:
                     raise ReviewUnavailable("Setup action history exceeds its byte bound")
-                value = read_record(store, path.relative_to(store.paths.root).as_posix(),
+                value = read_record(store, f"{ROOT}/{path.relative_to(root).as_posix()}",
                                     maximum=2 * 1024 * 1024)
                 if directory.name == "apply":
                     if len(parts) != 3:

@@ -2,13 +2,20 @@
 
 import json
 import re
+import stat
 import subprocess
+import time
+from contextlib import contextmanager
 from copy import deepcopy
+from http.client import HTTPResponse
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from test_google_connection import MemoryVault
 
+from provelume import icalendar_cli, icalendar_feeds
 from provelume.icalendar_feeds import IcalendarFeeds, parse_isolated
 from provelume.icalendar_worker import MAX_FEED_BYTES, parse_feed
 from provelume.productivity_contract import ProductivityError
@@ -43,6 +50,96 @@ def add_local(journey, tmp_path, raw, name="Feed"):
     path.write_bytes(raw)
     source = manager.add(name=name, kind="local", location=path, confirmed=True)
     return source["source_id"], path
+
+
+def test_local_feed_rejects_special_file_before_open(journey, tmp_path, monkeypatch):
+    _instance, manager, _vault = journey
+    path = tmp_path / "feed.ics"
+    path.write_bytes(b"not opened")
+    original_lstat, original_open = type(path).lstat, type(path).open
+
+    def lstat(candidate, *args, **kwargs):
+        info = original_lstat(candidate, *args, **kwargs)
+        if candidate == path:
+            return SimpleNamespace(st_mode=stat.S_IFIFO, st_file_attributes=0)
+        return info
+
+    def guarded_open(candidate, *args, **kwargs):
+        assert candidate != path, "a special file must be refused before opening it"
+        return original_open(candidate, *args, **kwargs)
+
+    def unexpected_open(_candidate):
+        pytest.fail("a special file must be refused before opening it")
+
+    monkeypatch.setattr(type(path), "lstat", lstat)
+    monkeypatch.setattr(type(path), "open", guarded_open)
+    monkeypatch.setattr(icalendar_feeds, "open_local_file", unexpected_open)
+    with pytest.raises(ProductivityError, match="location"):
+        manager.read({"kind": "local", "location": path}, time.monotonic() + 2)
+
+
+def test_bounded_file_read_rejects_growth_and_closes_stream(tmp_path, monkeypatch):
+    path = tmp_path / "feed.ics"
+    path.write_bytes(b"abc")
+    requested = []
+
+    @contextmanager
+    def simulate_growth(candidate):
+        stream = candidate.open("rb")
+        try:
+            def read(size):
+                requested.append(size)
+                return b"abcd"
+
+            yield SimpleNamespace(fileno=stream.fileno, read=read)
+        finally:
+            stream.close()
+            requested.append("closed")
+
+    monkeypatch.setattr(icalendar_feeds, "open_local_file", simulate_growth)
+    with pytest.raises(ProductivityError, match="limit"):
+        icalendar_feeds.read_local_file(path, tmp_path / "instance", maximum=3,
+                                       deadline=time.monotonic() + 2)
+    assert requested == [4, "closed"]
+
+
+def test_bounded_file_read_compares_change_times_from_the_same_source(tmp_path, monkeypatch):
+    path = tmp_path / "feed.ics"
+    path.write_bytes(b"abc")
+    selected = path.lstat()
+    opened = SimpleNamespace(
+        st_dev=selected.st_dev,
+        st_ino=selected.st_ino,
+        st_size=selected.st_size,
+        st_mtime_ns=selected.st_mtime_ns,
+        st_birthtime_ns=getattr(selected, "st_birthtime_ns", selected.st_ctime_ns),
+        st_ctime_ns=selected.st_ctime_ns + 100,
+    )
+    changed = deepcopy(opened)
+    changed.st_ctime_ns += 100
+    snapshots = iter((opened, opened, opened, changed))
+    monkeypatch.setattr(icalendar_feeds, "os", SimpleNamespace(fstat=lambda _fd: next(snapshots)))
+    assert icalendar_feeds.read_local_file(path, tmp_path / "instance", maximum=3,
+                                          deadline=time.monotonic() + 2) == b"abc"
+    with pytest.raises(ProductivityError, match="stale"):
+        icalendar_feeds.read_local_file(path, tmp_path / "instance", maximum=3,
+                                       deadline=time.monotonic() + 2)
+
+
+def test_https_location_file_accepts_exact_size_limit(journey, tmp_path, monkeypatch, capsys):
+    instance, manager, vault = journey
+    path = tmp_path / "feed.json"
+    payload = json.dumps({"url": "https://example.invalid/feed.ics"}).encode()
+    path.write_bytes(payload.ljust(16384))
+    monkeypatch.setattr(icalendar_cli, "IcalendarFeeds", lambda _store: manager)
+    options = SimpleNamespace(command="icalendar-add", instance=instance.root, name="HTTPS",
+                              local=None, https_location_file=path, time_zone=None, confirm=True)
+    assert icalendar_cli.handle_icalendar_command(options) == 0
+    source = json.loads(capsys.readouterr().out)["result"]["source_id"]
+    assert vault.read(manager.slot(source))["location"] == "https://example.invalid/feed.ics"
+    path.write_bytes(payload.ljust(16385))
+    assert icalendar_cli.handle_icalendar_command(options) == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "icalendar_operation_unavailable"}
 
 
 def test_actual_isolated_local_read_is_offline_idempotent_and_canonical(journey, tmp_path):
@@ -291,6 +388,32 @@ def test_installed_qualification_entry_exercises_actual_worker_and_transfer(tmp_
     assert report["result"] == "PASS" and not report["network_used"]
     assert report["parser_process"] == "REAL_ISOLATED_WORKER"
     assert report["portable_rebuild"] == "PASS" and vault.values == {}
+
+
+@pytest.mark.parametrize(("framing", "payload", "reason"), [
+    ("Content-Length: 5\r\n", b"hello", None),
+    ("Content-Length: 0\r\n", b"", None),
+    ("Content-Length: 6\r\n", b"hello", "incomplete"),
+    ("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+     b"5\r\nhello\r\n0\r\n\r\n", "response"),
+    ("", b"hello", None),
+])
+def test_https_worker_respects_response_body_framing(monkeypatch, framing, payload, reason):
+    wire = BytesIO((f"HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\n{framing}\r\n"
+                   ).encode("ascii") + payload)
+    wire.raw = SimpleNamespace(_sock=SimpleNamespace(settimeout=lambda _timeout: None))
+    response = HTTPResponse(SimpleNamespace(makefile=lambda *_args: wire))
+    response.begin()
+    opener = SimpleNamespace(open=lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(icalendar_feeds, "build_opener", lambda *_handlers: opener)
+
+    location = {"location": "https://example.invalid/feed"}
+    deadline = time.monotonic() + 5
+    if reason:
+        with pytest.raises(ProductivityError, match=reason):
+            icalendar_feeds._fetch_https_direct(location, deadline)
+    else:
+        assert icalendar_feeds._fetch_https_direct(location, deadline) == payload
 
 
 def test_https_worker_owner_covers_dns_and_preserves_proxy_ca_without_logging(monkeypatch):

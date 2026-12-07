@@ -15,7 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from .local_path_guard import kernel_no_links
-from .paths import native_path, normalise_locator, safe_instance_path
+from .paths import long_path_for_io, native_path, normalise_locator, safe_instance_path
 from .storage import InstanceStore, replace_file, utc_now
 
 ATOMIC_COMMIT_SCHEMA_VERSION = 1
@@ -357,13 +357,12 @@ class AtomicInstanceCommit:
     def _prepare(self) -> tuple[Path, dict[str, Any]]:
         if not self._writes:
             raise self._integrity_error_type()
-        if self.stage_parent.exists() and (
-            not self.stage_parent.is_dir() or self.stage_parent.is_symlink()
-        ):
+        stage_parent = native_path(self.stage_parent) if os.name == "nt" else self.stage_parent
+        if stage_parent.exists() and (not stage_parent.is_dir() or stage_parent.is_symlink()):
             raise self._integrity_error_type()
-        self.stage_parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stage_parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         transaction_id = f"{self.profile.key}-{uuid4().hex}"
-        stage = self.stage_parent / transaction_id
+        stage = stage_parent / transaction_id
         stage.mkdir(mode=0o700)
         try:
             entries: list[dict[str, Any]] = []
@@ -706,9 +705,7 @@ def _instance_target(
         resolved = lexical if kernel_no_links(lexical) else lexical.resolve()
         if native_path(resolved) != native_path(lexical):
             raise error_type()
-        target = (
-            native_path(resolved) if os.name == "nt" and len(str(resolved)) >= 248 else resolved
-        )
+        target = long_path_for_io(resolved)
     except (OSError, RuntimeError, ValueError):
         raise error_type() from None
     return target, selected
@@ -1159,6 +1156,8 @@ def recover_atomic_transactions(
         if key in registrations:
             raise ValueError(f"duplicate atomic recovery profile: {key}")
         registrations[key] = handler
+    if os.name == "nt":
+        control_root = native_path(control_root)
     root = control_root / "transactions"
     if (
         control_root.is_symlink() or control_root.is_junction()

@@ -16,7 +16,7 @@ from .instance_schema import (
     SUPPORTED_INSTANCE_SCHEMAS,
 )
 from .instance_validation import inspect_instance
-from .paths import normalise_locator, safe_instance_path
+from .paths import native_path, normalise_locator, safe_instance_path
 from .storage import CANONICAL_KINDS, InstanceStore, utc_now
 
 BACKUP_SCHEMA_VERSION = 1
@@ -40,7 +40,7 @@ class BackupError(RuntimeError):
 
 def _archive_sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with native_path(path).open("rb") as handle:
         while chunk := handle.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
@@ -72,7 +72,8 @@ def _backup_destination(
         selected = default_backup_directory(store) / f"{backup_id}.zip"
     else:
         requested = Path(destination).expanduser()
-        if requested.exists() and requested.is_dir():
+        requested_io = native_path(requested) if os.name == "nt" else requested
+        if requested_io.is_dir():
             selected = requested / f"{backup_id}.zip"
         elif requested.suffix.casefold() == ".zip":
             selected = requested
@@ -81,7 +82,7 @@ def _backup_destination(
     selected = selected.resolve()
     if _is_inside(selected, store.paths.root):
         raise BackupError("backup archive must be stored outside the Instance root")
-    if selected.exists():
+    if native_path(selected).exists():
         raise BackupError("backup destination already exists")
     return backup_id, selected
 
@@ -103,23 +104,35 @@ def _file_identity(path: Path) -> tuple[int, str]:
 
 def _payload_files(store: InstanceStore) -> list[tuple[str, Path, int, str]]:
     result: list[tuple[str, Path, int, str]] = []
-    for path in sorted(store.paths.root.rglob("*")):
-        relative = path.relative_to(store.paths.root).as_posix()
-        if _excluded(relative):
-            continue
-        if path.is_symlink() or path.is_junction():
-            raise BackupError(
-                f"Instance-internal symbolic link cannot be backed up: {relative}"
-            )
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise BackupError(f"Instance entry is not a regular file: {relative}")
+    root = native_path(store.paths.root)
+    pending = [root]
+    while pending:
+        directory = pending.pop()
         try:
-            size, digest = _file_identity(path)
+            with os.scandir(directory) as children:
+                for child in children:
+                    path = Path(child.path)
+                    relative = path.relative_to(root).as_posix()
+                    if _excluded(relative):
+                        continue
+                    metadata = child.stat(follow_symlinks=False)
+                    if stat.S_ISLNK(metadata.st_mode) or (
+                        os.name == "nt"
+                        and metadata.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+                    ):
+                        raise BackupError(
+                            f"Instance-internal symbolic link cannot be backed up: {relative}"
+                        )
+                    if stat.S_ISDIR(metadata.st_mode):
+                        pending.append(path)
+                        continue
+                    if not stat.S_ISREG(metadata.st_mode):
+                        raise BackupError(f"Instance entry is not a regular file: {relative}")
+                    size, digest = _file_identity(path)
+                    result.append((normalise_locator(relative), path, size, digest))
         except OSError as exc:
-            raise BackupError(f"Instance file cannot be read: {relative}") from exc
-        result.append((normalise_locator(relative), path, size, digest))
+            location = directory.relative_to(root).as_posix()
+            raise BackupError(f"Instance backup inventory cannot be read: {location}") from exc
     return sorted(result, key=lambda row: row[0])
 
 
@@ -157,7 +170,8 @@ def create_backup(
     if validation["status"] != "valid":
         raise BackupError("Instance validation failed before backup")
     backup_id, archive = _backup_destination(store, destination)
-    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive_io = native_path(archive)
+    archive_io.parent.mkdir(parents=True, exist_ok=True)
     files = _payload_files(store)
     entries = _entry_manifest(files)
     manifest = {
@@ -177,7 +191,7 @@ def create_backup(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{archive.name}.", suffix=".tmp", dir=archive.parent
+        prefix=f".{archive.name}.", suffix=".tmp", dir=archive_io.parent
     )
     os.close(descriptor)
     temporary = Path(temporary_name)
@@ -199,7 +213,7 @@ def create_backup(
                         target_handle.write(chunk)
         with temporary.open("r+b") as handle:
             os.fsync(handle.fileno())
-        os.replace(temporary, archive)
+        os.replace(temporary, archive_io)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -219,7 +233,7 @@ def create_backup(
         ):
             raise BackupError("Instance changed while the backup snapshot was built")
     except Exception:
-        archive.unlink(missing_ok=True)
+        archive_io.unlink(missing_ok=True)
         raise
     return {
         "schema_version": BACKUP_SCHEMA_VERSION,
@@ -227,7 +241,7 @@ def create_backup(
         "backup_id": backup_id,
         "archive": str(archive),
         "archive_sha256": _archive_sha256(archive),
-        "size_bytes": archive.stat().st_size,
+        "size_bytes": archive_io.stat().st_size,
         "instance_id": validation["instance_id"],
         "instance_schema_version": validation["instance_schema_version"],
         "content_fingerprint": validation["content_fingerprint"],
@@ -374,8 +388,9 @@ def inspect_backup_stream(stream, *, verify_payload: bool = False) -> dict[str, 
 
 def verify_backup(archive: Path | str) -> dict[str, Any]:
     selected = Path(archive).expanduser().resolve()
+    archive_io = native_path(selected)
     try:
-        with selected.open("rb") as stream:
+        with archive_io.open("rb") as stream:
             result = inspect_backup_stream(stream, verify_payload=True)
     except OSError as exc:
         raise BackupError("backup archive cannot be read") from exc
@@ -383,7 +398,7 @@ def verify_backup(archive: Path | str) -> dict[str, Any]:
         **result,
         "archive": str(selected),
         "archive_sha256": _archive_sha256(selected),
-        "size_bytes": selected.stat().st_size,
+        "size_bytes": archive_io.stat().st_size,
     }
 
 
@@ -392,16 +407,17 @@ def extract_backup(
 ) -> dict[str, Any]:
     selected = Path(archive).expanduser().resolve()
     target = Path(destination).expanduser().resolve()
-    target.mkdir(parents=True, exist_ok=False, mode=0o700 if private else 0o777)
+    target_io = native_path(target)
+    target_io.mkdir(parents=True, exist_ok=False, mode=0o700 if private else 0o777)
     try:
         if private:
             from .migration_permissions import make_private
 
-            make_private(target)
-        (target / "originals").mkdir()
+            make_private(target_io)
+        (target_io / "originals").mkdir()
         for kind in CANONICAL_KINDS:
-            (target / "knowledge" / kind).mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(selected, mode="r") as bundle:
+            (target_io / "knowledge" / kind).mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(native_path(selected), mode="r") as bundle:
             manifest = _manifest_from_bundle(bundle)
             entries = _validated_entries(bundle, manifest)
             for row in entries:
@@ -431,11 +447,11 @@ def extract_backup(
             from .migration_permissions import protect_private_tree
 
             # Protect every child before a source root DACL could propagate.
-            protect_private_tree(target)
+            protect_private_tree(target_io)
     except Exception:
         import shutil
 
-        shutil.rmtree(target, ignore_errors=True)
+        shutil.rmtree(target_io, ignore_errors=True)
         raise
     return {
         "schema_version": BACKUP_SCHEMA_VERSION,

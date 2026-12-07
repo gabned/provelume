@@ -13,10 +13,25 @@ import json
 import os
 import platform
 import socket
+import stat
 import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
+
+MODES = ("current", "preview")
+LANGUAGES = ("en", "it", "de", "es", "fr", "pt", "ro")
+WIDTHS = (1280, 320)
+
+CANDIDATE_SOURCE = """
+import importlib.util, sys
+from pathlib import Path
+core = Path(sys.argv.pop(1))
+sys.path.insert(0, str(core))
+spec = importlib.util.find_spec("provelume")
+if spec is None or not spec.origin or Path(spec.origin).resolve() != core / "provelume/__init__.py":
+    raise RuntimeError("Candidate runtime could not verify the application source")
+"""
 
 PREPARE = """
 import json, sys
@@ -59,7 +74,9 @@ if sys.argv[2]=='yes':
     preview=host.preview(source,'calendar_read',Adapter(),
         expected_authority=host.authority(source,'calendar_read')['sha256'])
     ProductivityIntake(instance.store).accept(preview)
-    fixture['provider_object_id']=instance.store.list_canonical('objects')[0]['id']
+    selected, = (obj['id'] for obj in instance.store.list_canonical('objects')
+                 if obj['origin'].get('source_id') == source)
+    fixture['provider_object_id']=selected
     from provelume.asana_qualification import seed_asana
     _,_,asana_source=seed_asana(instance)
     fixture['task_object_id']=next(row['id'] for row in instance.store.list_canonical('objects')
@@ -94,6 +111,61 @@ manager.set_interface_mode(sys.argv[2], expected_revision=manager.load().setting
 """
 
 
+def candidate_command(runtime, core, program, *arguments):
+    return [str(runtime), "-I", "-B", "-c", CANDIDATE_SOURCE + program, str(core),
+            *(str(value) for value in arguments)]
+
+
+def canonical_manifest(root):
+    if os.name == "nt":
+        absolute = os.path.abspath(root)
+        if not absolute.startswith("\\\\?\\"):
+            if absolute.startswith("\\\\"):
+                absolute = "\\\\?\\UNC\\" + absolute[2:]
+            else:
+                absolute = "\\\\?\\" + absolute
+        root = Path(absolute)
+    pending = [(root, stat.S_IFDIR)]
+    manifest = {}
+    while pending:
+        path, expected = pending.pop()
+        info = path.lstat()
+        kind = stat.S_IFMT(info.st_mode)
+        if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or kind not in (stat.S_IFDIR, stat.S_IFREG)
+                or (expected is not None and expected != kind)):
+            raise OSError(f"Unexpected canonical entry: {path.relative_to(root)}")
+        if path == root:
+            required = {"provelume.yml": stat.S_IFREG, "instance-manifest.json": stat.S_IFREG,
+                        "knowledge": stat.S_IFDIR, "originals": stat.S_IFDIR}
+            names = {child.name for child in root.iterdir()
+                     if os.path.normcase(child.name) in required}
+            if names != required.keys():
+                raise OSError("Missing or misspelled canonical root entry")
+            pending.extend((root / name, kind) for name, kind in required.items())
+        elif kind == stat.S_IFDIR:
+            pending.extend((child, None) for child in path.iterdir())
+        else:
+            relative = path.relative_to(root)
+            if relative in manifest:
+                raise OSError(f"Ambiguous canonical filename: {relative}")
+            with path.open("rb") as source:
+                manifest[relative] = hashlib.file_digest(source, "sha256").digest()
+    return {relative.as_posix(): digest for relative, digest in manifest.items()}
+
+
+def browser_passed(report):
+    cells = report["cells"]
+    expected = {(mode, lang, width) for mode in MODES for lang in LANGUAGES for width in WIDTHS}
+    return (report["browser_completed"] and report["server_stopped"]
+            and report["canonical_unchanged"] and not report["external_requests"]
+            and len(cells) == 28
+            and {(row["mode"], row["language"], row["width"]) for row in cells} == expected
+            and all(row["result"] == "PASS" and
+                    (not report["include_productivity"] or
+                     row.get("source_surfaces") == "AUTOMATIC_SYNTHETIC_PASS") for row in cells))
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -106,12 +178,11 @@ def main():
     options = parser.parse_args()
     # Resolving the venv interpreter symlink would silently drop its environment.
     runtime, work = options.runtime.absolute(), options.work.resolve()
-    source = Path(__file__).absolute().parents[1]
-    if Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                   text=True).strip()).resolve() != source.resolve():
+    checkout = Path(subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], text=True).strip()).resolve()
+    if checkout != Path(__file__).resolve().parents[1]:
         raise RuntimeError("Browser driver and candidate checkout differ")
-    environment = dict(os.environ)
-    environment["PYTHONPATH"] = str(source / "core")
+    core = checkout / "core"
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if head != options.commit or subprocess.check_output(
             ["git", "status", "--porcelain"], text=True).strip():
@@ -120,29 +191,28 @@ def main():
     root = work / "personal"
     report = {"schema": "concordia-personal-browser/v1", "result": "UNKNOWN", "cells": [],
               "external_requests": [], "manual": "DEFERRED_BY_MAINTAINER / NOT_RUN",
+              "include_productivity": options.include_productivity, "browser_completed": False,
+              "server_stopped": False, "canonical_unchanged": False,
               "commit": head, "host": platform.platform()}
     server = None
+    before = None
+    instance = root / "Synthetic Space"
     try:
-        prepared = subprocess.run([str(runtime), "-c", PREPARE, str(root),
-                                   "yes" if options.include_productivity else "no"], check=False,
-                                  capture_output=True, text=True, timeout=180, env=environment)
+        prepared = subprocess.run(candidate_command(runtime, core, PREPARE, root,
+                                  "yes" if options.include_productivity else "no"), check=False,
+                                  capture_output=True, text=True, timeout=180)
         (work / "native.json").write_text(prepared.stdout, encoding="utf-8")
         (work / "preparation.log").write_text(prepared.stderr, encoding="utf-8")
         prepared.check_returncode()
         fixture = json.loads(prepared.stdout)
-        paths = [root / "Synthetic Space" / name
-                 for name in ("provelume.yml", "instance-manifest.json")]
-        for directory in ("knowledge", "originals"):
-            paths.extend(path for path in (root / "Synthetic Space" / directory).rglob("*")
-                         if path.is_file())
-        before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+        before = canonical_manifest(instance)
         with socket.socket() as selected:
             selected.bind(("127.0.0.1", 0))
             port = selected.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         with (work / "server.log").open("x", encoding="utf-8") as log:
-            server = subprocess.Popen([str(runtime), "-c", SERVE, str(root), str(port)],
-                                      stdout=log, stderr=subprocess.STDOUT, env=environment)
+            server = subprocess.Popen(candidate_command(runtime, core, SERVE, root, port),
+                                      stdout=log, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 20
             while True:
                 try:
@@ -166,11 +236,11 @@ def main():
 
                 context.route("**/*", route)
                 page = context.new_page()
-                for mode in ("current", "preview"):
-                    subprocess.run([str(runtime), "-c", MODE, str(root), mode], check=True,
-                                   capture_output=True, timeout=15, env=environment)
-                    for language in ("en", "it", "de", "es", "fr", "pt", "ro"):
-                        for width in (1280, 320):
+                for mode in MODES:
+                    subprocess.run(candidate_command(runtime, core, MODE, root, mode), check=True,
+                                   capture_output=True, timeout=15)
+                    for language in LANGUAGES:
+                        for width in WIDTHS:
                             cell = {"mode": mode, "language": language, "width": width,
                                     "result": "UNKNOWN"}
                             report["cells"].append(cell)
@@ -198,12 +268,13 @@ def main():
                                 assert response.status == 200
                                 page.go_back()
                                 assert page.locator("#search-query").input_value() == "PROVELUME"
-                                if "provider_object_id" in fixture:
+                                if options.include_productivity:
                                     response = page.goto(
                                         origin + "/google/connect?lang=" + language)
                                     assert response.status == 200
-                                    page.locator('select[name="capability"]').first.select_option(
-                                        "calendar")
+                                    capability = page.locator('select[name="capability"]').first
+                                    capability.select_option("calendar")
+                                    assert capability.input_value() == "calendar"
                                     assert page.locator('option[value="calendar"]').count() >= 1
                                     response = page.goto(origin + "/icalendar?lang=" + language)
                                     assert response.status == 200
@@ -219,7 +290,9 @@ def main():
                                     assert response.status == 200
                                     assert page.locator("#connector-readonly").is_visible()
                                     assert page.locator('a[href*="/edit?"]').count() == 0
-                                    assert "2026-11-07" in page.locator("main").inner_text()
+                                    object_text = page.locator("main").inner_text()
+                                    assert "Synthetic calendar example" in object_text
+                                    assert "2026-11-07" in object_text
                                     assert "objects.field.starts_on" not in page.content()
                                     assert page.evaluate("document.documentElement.scrollWidth <= "
                                                         "document.documentElement.clientWidth")
@@ -276,21 +349,26 @@ def main():
                             except Exception as error:
                                 cell.update(result="FAIL", error=type(error).__name__)
                 browser.close()
-        report["canonical_unchanged"] = all(
-            path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == before[str(path)]
-            for path in paths)
-        report["result"] = ("PASS" if len(report["cells"]) == 28 and all(
-            row["result"] == "PASS" for row in report["cells"])
-            and not report["external_requests"] and report["canonical_unchanged"] else "FAIL")
+        report["browser_completed"] = True
     finally:
-        if server is not None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=5)
-        (work / "browser.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        try:
+            if server is not None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=5)
+                report["server_stopped"] = True
+            if before is not None and report["server_stopped"]:
+                try:
+                    report["canonical_unchanged"] = canonical_manifest(instance) == before
+                except OSError:
+                    report["canonical_unchanged"] = False
+        finally:
+            report["result"] = "PASS" if browser_passed(report) else "FAIL"
+            (work / "browser.json").write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0 if report["result"] == "PASS" else 2
 
 

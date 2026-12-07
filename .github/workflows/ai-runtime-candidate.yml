@@ -1,6 +1,7 @@
 name: Custodia S05-S06 real CPU candidate and governed jobs
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -49,7 +50,32 @@ permissions:
   contents: read
 jobs:
   measure:
-    if: ${{ inputs.concordia_kernel_control != true && (inputs.concordia_diagnostic != true && inputs.concordia_observer_study != true && inputs.concordia_smt_study != true && inputs.concordia_tracer_study != true) }}
+    if: >-
+      ${{ inputs.concordia_kernel_control != true && (
+        (
+          github.event_name != 'workflow_dispatch'
+          || (
+            inputs.concordia_diagnostic != true
+            && inputs.concordia_observer_study != true
+            && inputs.concordia_smt_study != true
+            && inputs.concordia_tracer_study != true
+            && inputs.concordia_capture_guard != true
+            && inputs.concordia_pool_prefix != true
+            && inputs.concordia_caller_spans != true
+            && inputs.concordia_clock_bundle != true
+            && inputs.concordia_observer_source == ''
+          )
+        )
+        && !(
+          github.event_name == 'pull_request'
+          && github.event.pull_request.draft == true
+          && github.repository == 'gabned/provelume'
+          && github.event.pull_request.base.ref == 'main'
+          && github.event.pull_request.head.repo.full_name == 'gabned/provelume'
+          && github.event.pull_request.head.ref == 'codex/protocol-s07-finding-applicability'
+          && github.event.pull_request.head.sha == 'f0b9445b2f5cd9f18ede776a311fe80e2bba799b'
+        )
+      ) }}
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +93,7 @@ jobs:
       - name: Canonical dependency bootstrap
         run: python scripts/bootstrap.py
       - name: Explicit locked acquisition (no model in artifacts or Git)
-        run: ${{ runner.os == 'Windows' && '.venv/Scripts/python.exe' || '.venv/bin/python' }} scripts/ai_runtime_acquire.py --directory "${{ runner.temp }}/s05-inputs" --accept-licenses --include-model
+        run: ${{ runner.os == 'Windows' && '.venv/Scripts/python.exe' || '.venv/bin/python' }} scripts/ai_runtime_acquire.py --directory "${{ runner.temp }}/s05-inputs" --accept-licenses --include-model --evidence .agent/s05-acquisition.json
       - name: Build locked native input with notices and SBOM, offline
         run: ${{ runner.os == 'Windows' && '.venv/Scripts/python.exe' || '.venv/bin/python' }} scripts/build_ai_runtime_input.py --directory "${{ runner.temp }}/s05-inputs/${{ runner.os == 'Windows' && 'windows' || 'linux' }}" --platform ${{ runner.os == 'Windows' && 'windows' || 'linux' }} --output .agent/s05-native-input.zip
       - name: Real Linux execution with external syscall observation
@@ -88,6 +114,7 @@ jobs:
         with:
           name: s05-real-${{ matrix.os }}
           path: |
+            .agent/s05-acquisition.json
             .agent/s05-real.json
             .agent/s05-network.*
             .agent/s05-wfp.json

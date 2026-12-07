@@ -57,3 +57,23 @@ DEFERRED_BY_MAINTAINER / NOT_RUN until the completed official 0.15 on the
 maintainer's production Windows11Pro25H2 account. No intermediate installation or
 manual candidate test is requested. Ordinary merge and actual-main checks still
 require valid applicable qualification; every release gate remains separate.
+
+## Requalification from 29 November 2026 main
+
+The maintainer reopened S08 qualification from
+`d37738abe68e7e1e71061374e6dd93e4fa6cd3e4` with a separate PR-local owner.
+The original S08 merge at `dc4c06588f0b2170b3a530548e7f475c1112ea42`
+exceeded the ordinary Linux S06 limit in both post-merge attempts.
+Both outcomes stay attached to that merge and to the original
+[S08 binding](https://github.com/gabned/provelume/pull/441#issuecomment-6681076212).
+See the [first attempt](https://github.com/gabned/provelume/actions/runs/45975106728/job/140424771511)
+and [second attempt](https://github.com/gabned/provelume/actions/runs/45975106728/job/140531129527).
+
+The ordinary [CPU run on the new base](https://github.com/gabned/provelume/actions/runs/46256165484)
+passed on Linux and Windows. The new owner must collect the search behavior,
+catalog, native, browser, CI and review evidence above for its own candidate.
+Run the ordinary CPU measurements on their original samples and thresholds
+and retain both platform reports. Reconcile the actual merge on main with its
+applicable post-merge workflows before deciding S08 acceptance. Record the
+candidate and merge results in the PR ledger. The existing schedule for
+human checks, subsequent Concordia stages and publication still applies.

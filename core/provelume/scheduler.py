@@ -12,6 +12,7 @@ from threading import Event, RLock, Thread
 from typing import Any
 from uuid import uuid4
 
+from .paths import native_path
 from .scheduler_control import (
     ACTIVE_STATUSES,
     CooperativeStop,
@@ -198,19 +199,21 @@ class SchedulerStore:
         return {str(item["id"]) for item in self.store.list_canonical("sources")}
 
     def _ensure_directories(self) -> None:
-        for path in (
+        for directory in (
             self.root,
             self.policies,
             self.jobs,
             self.receipts,
             self.lock_path.parent,
         ):
+            path = native_path(directory)
             if path.exists() and (path.is_symlink() or not path.is_dir()):
                 raise SchedulerError("scheduler state directory is invalid")
             path.mkdir(parents=True, exist_ok=True)
 
     def _readable_directory(self, path: Path) -> bool:
-        if self.root.exists() and (self.root.is_symlink() or not self.root.is_dir()):
+        root, path = native_path(self.root), native_path(path)
+        if root.exists() and (root.is_symlink() or not root.is_dir()):
             raise SchedulerError("scheduler state directory is invalid")
         if not path.exists():
             return False
@@ -228,7 +231,7 @@ class SchedulerStore:
         self._ensure_directories()
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
         try:
-            descriptor = os.open(self.lock_path, flags, 0o600)
+            descriptor = os.open(native_path(self.lock_path), flags, 0o600)
         except OSError as exc:
             raise SchedulerBusyError("scheduler lock file cannot be opened") from exc
         locked = False
@@ -250,6 +253,7 @@ class SchedulerStore:
     def _read_json(path: Path) -> dict[str, Any]:
         from .storage import read_json_snapshot
 
+        path = native_path(path)
         if path.is_symlink() or not path.is_file():
             raise SchedulerError("scheduler state is not a regular file")
         try:
@@ -279,8 +283,9 @@ class SchedulerStore:
 
     def _write_receipt_once(self, value: Mapping[str, Any]) -> dict[str, Any]:
         receipt = validate_receipt_record(value)
-        self.receipts.mkdir(parents=True, exist_ok=True)
-        path = self.receipts / f"{receipt['id']}.json"
+        directory = native_path(self.receipts)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{receipt['id']}.json"
         encoded = (json.dumps(receipt, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode(
             "utf-8"
         )
@@ -307,13 +312,14 @@ class SchedulerStore:
             return None
         if not self._readable_directory(self.policies):
             return None
-        path = self.policies / f"{policy_id}.json"
+        path = native_path(self.policies / f"{policy_id}.json")
         return self._policy(self._read_json(path)) if path.is_file() else None
 
     def list_policies(self) -> list[dict[str, Any]]:
         if not self._readable_directory(self.policies):
             return []
-        result = [self._policy(self._read_json(path)) for path in self.policies.glob("*.json")]
+        files = native_path(self.policies).glob("*.json")
+        result = [self._policy(self._read_json(path)) for path in files]
         return sorted(result, key=lambda item: (str(item["created_at"]), str(item["id"])))
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -321,7 +327,7 @@ class SchedulerStore:
             return None
         if not self._readable_directory(self.jobs):
             return None
-        path = self.jobs / f"{job_id}.json"
+        path = native_path(self.jobs / f"{job_id}.json")
         return validate_job_record(self._read_json(path)) if path.is_file() else None
 
     def list_jobs(
@@ -351,14 +357,15 @@ class SchedulerStore:
     def _all_jobs(self) -> list[dict[str, Any]]:
         if not self._readable_directory(self.jobs):
             return []
-        return [validate_job_record(self._read_json(path)) for path in self.jobs.glob("*.json")]
+        files = native_path(self.jobs).glob("*.json")
+        return [validate_job_record(self._read_json(path)) for path in files]
 
     def get_receipt(self, receipt_id: str) -> dict[str, Any] | None:
         if not record_identifier(receipt_id, "receipt"):
             return None
         if not self._readable_directory(self.receipts):
             return None
-        path = self.receipts / f"{receipt_id}.json"
+        path = native_path(self.receipts / f"{receipt_id}.json")
         return validate_receipt_record(self._read_json(path)) if path.is_file() else None
 
     def list_receipts(self, *, limit: int = 100) -> list[dict[str, Any]]:
@@ -374,9 +381,8 @@ class SchedulerStore:
     def _all_receipts(self) -> list[dict[str, Any]]:
         if not self._readable_directory(self.receipts):
             return []
-        return [
-            validate_receipt_record(self._read_json(path)) for path in self.receipts.glob("*.json")
-        ]
+        files = native_path(self.receipts).glob("*.json")
+        return [validate_receipt_record(self._read_json(path)) for path in files]
 
     @staticmethod
     def _occurrence(
@@ -652,14 +658,14 @@ class SchedulerStore:
         retries_ready = 0
         reconciled_receipts = 0
         clock_changes = 0
-        if not self.jobs.exists():
+        if not native_path(self.jobs).exists():
             return {
                 "expired_leases": recovered,
                 "retries_ready": retries_ready,
                 "receipts_reconciled": reconciled_receipts,
                 "clock_changes": clock_changes,
             }
-        for path in sorted(self.jobs.glob("*.json")):
+        for path in sorted(native_path(self.jobs).glob("*.json")):
             job = validate_job_record(self._read_json(path))
             if job["job_kind"] == "ai.execute":
                 from .ai_jobs import recover_ai_locked
@@ -671,7 +677,7 @@ class SchedulerStore:
                     JobControl(self, lambda _: None).finish_restart(job, now=now)
                 continue
             receipt_id = f"receipt_{str(job['id']).removeprefix('job_')}"
-            receipt_path = self.receipts / f"{receipt_id}.json"
+            receipt_path = native_path(self.receipts / f"{receipt_id}.json")
             if receipt_path.is_file():
                 receipt = validate_receipt_record(self._read_json(receipt_path))
                 if not _receipt_matches_job(receipt, job):
@@ -850,7 +856,7 @@ class SchedulerStore:
 
     def recover(self, *, now: datetime | str | None = None) -> dict[str, int]:
         selected_now = utc_instant(now)
-        if not self.root.exists():
+        if not native_path(self.root).exists():
             return {
                 "expired_leases": 0,
                 "retries_ready": 0,
@@ -867,7 +873,7 @@ class SchedulerStore:
         skipped_policies: list[str] = []
         clock_changes: list[str] = []
         capped_policies: list[str] = []
-        if not self.root.exists():
+        if not native_path(self.root).exists():
             return {
                 "schema_version": SCHEDULER_SCHEMA_VERSION,
                 "evaluated_at": instant_text(selected_now),
@@ -1014,7 +1020,7 @@ class SchedulerStore:
         kinds = tuple(allowed_kinds)
         if not kinds or any(kind not in EXECUTABLE_JOB_KINDS for kind in kinds):
             raise SchedulerError("worker requested an unsupported executor kind")
-        if not self.root.exists():
+        if not native_path(self.root).exists():
             return None
         if job_id is not None and self.get_job(job_id) is None:
             raise SchedulerNotFoundError("scheduler job not found")
@@ -1798,6 +1804,7 @@ class SchedulerCoordinator:
             return (True, progress, "", "", manager.network_used, manager.canonical_mutation)
         if job["job_kind"] == "google.intake":
             from .google_contract import GoogleContractError
+            from .google_credentials import GoogleCredentialError, observe_google_grant
             from .google_jobs import GoogleJobManager
 
             lease_token = str(job["lease"]["token"])
@@ -1822,7 +1829,8 @@ class SchedulerCoordinator:
             manager_factory = getattr(self, "_google_manager_factory", GoogleJobManager)
             manager = manager_factory(self.store)
             try:
-                progress = manager.execute(job, checkpoint=checkpoint)
+                with observe_google_grant() as observation:
+                    progress = manager.execute(job, checkpoint=checkpoint)
             except GoogleContractError as exc:
                 source_id = str(job["scope"]["id"])
                 if exc.code in {
@@ -1831,12 +1839,19 @@ class SchedulerCoordinator:
                 }:
                     try:
                         source = manager.sources.source_record(source_id)
-                        manager.sources.mark_reauthorization_required(
-                            str(source["connector_instance_id"]),
-                            str(source["capability"]),
-                            code=exc.code,
+                        # A completed page can legitimately change Source health and cursor.
+                        request = manager._read_job_request(job)
+                        same_capability = (
+                            request.get("connector_instance_id") == source["connector_instance_id"]
+                            and request.get("capability") == source["capability"]
                         )
-                    except GoogleContractError:
+                        with observation.if_current() as current:
+                            if same_capability and current:
+                                manager.sources.mark_reauthorization_required(
+                                    str(source["connector_instance_id"]), str(source["capability"]),
+                                    code=exc.code, expected_revision=request["capability_revision"],
+                                )
+                    except (GoogleContractError, GoogleCredentialError):
                         pass
                     error_class = "manual_intervention"
                 elif exc.code == "google_cursor_invalidated":
@@ -2673,10 +2688,12 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
     """Validate durable scheduler state without executing work or making a network request."""
 
     scheduler = SchedulerStore(store)
-    if not scheduler.root.exists():
+    instance_root = native_path(store.paths.root)
+    root = native_path(scheduler.root)
+    if not root.exists():
         return []
     findings: list[dict[str, str]] = []
-    if scheduler.root.is_symlink() or not scheduler.root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return [
             {
                 "code": "scheduler_directory_invalid",
@@ -2686,13 +2703,13 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
         ]
     allowed_children = {"policies", "jobs", "receipts", "ai-control.json", "ai-setup.json",
                         "ai-scope-policies.json"}
-    ai_scopes = scheduler.root / "ai-scope-policies.json"
+    ai_scopes = root / "ai-scope-policies.json"
     if ai_scopes.exists() or ai_scopes.is_symlink():
         from .ai_synthesis import DocumentSynthesis
         from .maintenance_local_files import open_local_file
 
         try:
-            with open_local_file(ai_scopes) as stream:
+            with open_local_file(scheduler.root / ai_scopes.name) as stream:
                 raw = stream.read(32769)
             if len(raw) > 32768:
                 raise ValueError("AI scope policy exceeds its bound")
@@ -2701,13 +2718,13 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
             findings.append({"code": "scheduler_record_invalid",
                              "message": "AI scope policy state is invalid",
                              "path": "state/scheduler/ai-scope-policies.json"})
-    ai_setup = scheduler.root / "ai-setup.json"
+    ai_setup = root / "ai-setup.json"
     if ai_setup.exists() or ai_setup.is_symlink():
         from .ai_setup import AiSetup
         from .maintenance_local_files import open_local_file
 
         try:
-            with open_local_file(ai_setup) as stream:
+            with open_local_file(scheduler.root / ai_setup.name) as stream:
                 raw = stream.read(8193)
             if len(raw) > 8192:
                 raise ValueError("AI setup exceeds its bound")
@@ -2716,7 +2733,7 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
             findings.append({"code": "scheduler_record_invalid",
                              "message": "AI setup state is invalid",
                              "path": "state/scheduler/ai-setup.json"})
-    ai_control = scheduler.root / "ai-control.json"
+    ai_control = root / "ai-control.json"
     if ai_control.exists() or ai_control.is_symlink():
         from .ai_jobs import AiJobs
 
@@ -2726,13 +2743,13 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
             findings.append({"code": "scheduler_record_invalid",
                              "message": "AI control state is invalid",
                              "path": "state/scheduler/ai-control.json"})
-    for child in sorted(scheduler.root.iterdir()):
+    for child in sorted(root.iterdir()):
         if child.name not in allowed_children:
             findings.append(
                 {
                     "code": "scheduler_record_invalid",
                     "message": "scheduler state contains an unsupported entry",
-                    "path": child.relative_to(store.paths.root).as_posix(),
+                    "path": child.relative_to(instance_root).as_posix(),
                 }
             )
     policies: dict[str, dict[str, Any]] = {}
@@ -2743,6 +2760,7 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
         ("job", scheduler.jobs, validate_job_record),
         ("receipt", scheduler.receipts, validate_receipt_record),
     ):
+        directory = native_path(directory)
         if not directory.exists():
             continue
         if not directory.is_dir() or directory.is_symlink():
@@ -2750,13 +2768,13 @@ def scheduler_state_findings(store: InstanceStore) -> list[dict[str, str]]:
                 {
                     "code": "scheduler_directory_invalid",
                     "message": f"scheduler {kind} directory is invalid",
-                    "path": directory.relative_to(store.paths.root).as_posix(),
+                    "path": directory.relative_to(instance_root).as_posix(),
                 }
             )
             continue
         selected = policies if kind == "policy" else jobs if kind == "job" else receipts
         for path in sorted(directory.iterdir()):
-            relative = path.relative_to(store.paths.root).as_posix()
+            relative = path.relative_to(instance_root).as_posix()
             if path.suffix != ".json" or path.is_symlink() or not path.is_file():
                 findings.append(
                     {

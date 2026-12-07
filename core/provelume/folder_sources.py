@@ -39,7 +39,7 @@ from .ingest import (
     _run_ingestion_filesystem_locked,
 )
 from .ingestion_runs import IngestionLedger
-from .paths import UnsafePathError
+from .paths import UnsafePathError, native_path
 from .scheduler_model import SchedulerError, instant_text, utc_instant
 from .source_exclusions import (
     ExclusionError,
@@ -303,7 +303,7 @@ class FolderSourceManager:
         return self.public_view(source_id)
 
     def _observer_path(self, source_id: str) -> Path:
-        return self.observers / f"{source_id}.json"
+        return native_path(self.observers / f"{source_id}.json")
 
     def _read_observer(self, source_id: str, *, lifecycle_state: str) -> dict[str, Any]:
         path = self._observer_path(source_id)
@@ -919,9 +919,10 @@ def folder_source_state_findings(store: InstanceStore) -> list[dict[str, str]]:
                     "path": f"provelume.yml#sources.{source_id}.folder",
                 }
             )
-    if not manager.root.exists():
+    root = native_path(manager.root)
+    if not root.exists():
         return findings
-    if manager.root.is_symlink() or not manager.root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         findings.append(
             {
                 "code": "folder_source_state_invalid",
@@ -930,9 +931,10 @@ def folder_source_state_findings(store: InstanceStore) -> list[dict[str, str]]:
             }
         )
         return findings
-    if not manager.observers.exists():
+    observers = native_path(manager.observers)
+    if not observers.exists():
         return findings
-    if manager.observers.is_symlink() or not manager.observers.is_dir():
+    if observers.is_symlink() or not observers.is_dir():
         findings.append(
             {
                 "code": "folder_source_state_invalid",
@@ -941,8 +943,8 @@ def folder_source_state_findings(store: InstanceStore) -> list[dict[str, str]]:
             }
         )
         return findings
-    for path in sorted(manager.observers.glob("*.json")):
-        relative = path.relative_to(store.paths.root).as_posix()
+    for path in sorted(observers.glob("*.json")):
+        relative = f"state/folder-sources/observers/{path.name}"
         try:
             if path.is_symlink() or not path.is_file():
                 raise FolderSourceError("observer is not a regular file")
