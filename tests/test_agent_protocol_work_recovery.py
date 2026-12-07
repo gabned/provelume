@@ -52,7 +52,7 @@ def command(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args]).decode().strip()
 
 
-def make_adoption(tmp_path, version="1.4.7"):
+def _build_adoption_repositories(tmp_path, version):
     canonical, target = (tmp_path / "canonical", tmp_path / "target")
     for root, repo in ((canonical, "gabned/provelume"), (target, "gabned/provelume.com")):
         root.mkdir()
@@ -74,13 +74,6 @@ def make_adoption(tmp_path, version="1.4.7"):
         )
     command(canonical, "commit", "-qm", "Synthetic canonical source")
     sha = command(canonical, "rev-parse", "HEAD")
-    recovery.ops.sync_vendor(canonical, target, sha)
-    (target / "tests").mkdir()
-    (target / "tests/agent_protocol_v1_4_2_vendor_test.py").write_text(
-        "EXPECTED_MANIFEST = {}\nWORK_ADAPTER_PIN = {}\nUNCHANGED = 'history'\n"
-    )
-    (target / "AGENTS.md").write_text("# Synthetic guidance\nHistorical pin stays here.\n")
-    (target / "docs/agent-development-v1.4.2.md").write_text("# Historical guide\n")
     return (canonical, target, sha)
 
 
@@ -107,10 +100,35 @@ def write_routing(canonical, version):
 
 
 class RecoveryConformance(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="recovery-templates-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template_dir = Path(temporary.name)
+        cls.adoption_templates = {}
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="recovery-conformance-")
         self.addCleanup(temporary.cleanup)
         self.tmp_path = Path(temporary.name)
+
+    def make_adoption(self, version="1.4.7"):
+        if version not in self.adoption_templates:
+            root = Path(tempfile.mkdtemp(dir=self.template_dir))
+            self.adoption_templates[version] = _build_adoption_repositories(root, version)
+        source, destination, sha = self.adoption_templates[version]
+        canonical, target = (self.tmp_path / "canonical", self.tmp_path / "target")
+        # Keep each case's .git directories, refs, index and working files independent.
+        shutil.copytree(source, canonical)
+        shutil.copytree(destination, target)
+        recovery.ops.sync_vendor(canonical, target, sha)
+        (target / "tests").mkdir()
+        (target / "tests/agent_protocol_v1_4_2_vendor_test.py").write_text(
+            "EXPECTED_MANIFEST = {}\nWORK_ADAPTER_PIN = {}\nUNCHANGED = 'history'\n"
+        )
+        (target / "AGENTS.md").write_text("# Synthetic guidance\nHistorical pin stays here.\n")
+        (target / "docs/agent-development-v1.4.2.md").write_text("# Historical guide\n")
+        return (canonical, target, sha)
 
     def patch(self, target, name, value):
         replacement = patch.object(target, name, value)
@@ -252,7 +270,7 @@ class RecoveryConformance(unittest.TestCase):
     @unittest.skipIf(os.name != "posix", "existing Work source route requires POSIX modes")
     def test_work_adoption_preserves_baseline_and_rejects_moved_default(self):
         tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, native, sha = adoption
         baseline, candidate = (tmp_path / "baseline", tmp_path / "candidate")
         shutil.copytree(native, baseline, ignore=shutil.ignore_patterns(".git"))
@@ -430,8 +448,7 @@ class RecoveryConformance(unittest.TestCase):
         assert not (tmp_path / "partial").exists()
 
     def test_adoption_updates_every_current_identity_and_is_idempotent(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         original = (target / "AGENTS.md").read_text()
         preview = recovery.sync_adopter(canonical, target, sha, "gabned/provelume.com", check=True)
@@ -447,7 +464,7 @@ class RecoveryConformance(unittest.TestCase):
         assert not again["push_qualified"]
 
     def test_adoption_148_replaces_only_unchanged_generated_guidance_and_uses_pins(self):
-        canonical, target, old = make_adoption(self.tmp_path)
+        canonical, target, old = self.make_adoption()
         guidance = target / "AGENTS.md"
         guidance.write_bytes(guidance.read_bytes().replace(b"\r\n", b"\n")
                              .replace(b"\n", b"\r\n"))
@@ -487,7 +504,7 @@ class RecoveryConformance(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in target.rglob("*") if p.is_file()})
 
     def test_adoption_rejects_missing_or_tampered_accepted_route_before_writes(self):
-        canonical, target, _ = make_adoption(self.tmp_path, "1.4.8")
+        canonical, target, _ = self.make_adoption("1.4.8")
         guide = canonical / "docs/agent-development-v1.4.8.md"
         guide.write_text("Changed independently of accepted routing digest\n")
         command(canonical, "add", ".")
@@ -499,7 +516,7 @@ class RecoveryConformance(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in target.rglob("*") if p.is_file()})
 
     def test_adoption_preserves_local_sections_after_exact_generated_block(self):
-        canonical, target, old = make_adoption(self.tmp_path)
+        canonical, target, old = self.make_adoption()
         recovery.sync_adopter(canonical, target, old, "gabned/provelume.com")
         tail = (b"\n\n## Local requirements\n\nKeep native gates.\n"
                 b"\n## Local procedure\nRemain offline.\n")
@@ -529,7 +546,7 @@ class RecoveryConformance(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in target.rglob("*") if p.is_file()})
 
     def test_adoption_rechecks_accepted_routing_after_manifest_read(self):
-        canonical, target, current = make_adoption(self.tmp_path, "1.4.8")
+        canonical, target, current = self.make_adoption("1.4.8")
         original = recovery.ops.manifest
         def changed(*args):
             result = original(*args)
@@ -540,8 +557,7 @@ class RecoveryConformance(unittest.TestCase):
             recovery.sync_adopter(canonical, target, current, "gabned/provelume.com")
 
     def test_adoption_rollback_preserves_all_original_bytes(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         _, plan = recovery.adoption_plan(canonical, target, sha, "gabned/provelume.com")
         before = {p: (target / p).read_bytes() for p in plan}
@@ -561,7 +577,7 @@ class RecoveryConformance(unittest.TestCase):
         assert before == {p: (target / p).read_bytes() for p in plan}
 
     def test_149_adoption_adds_policy_engine_and_rolls_back_new_file(self):
-        canonical, target, sha = make_adoption(self.tmp_path, version="1.4.9")
+        canonical, target, sha = self.make_adoption("1.4.9")
         new_file = target / "tools/agent_protocol_v1_4_9.py"
         new_file.unlink()
         for path in ("AGENTS.md", "docs/agent-development-v1.4.2.md"):
@@ -594,8 +610,7 @@ class RecoveryConformance(unittest.TestCase):
         assert checked["changed_paths"] == []
 
     def test_adoption_rechecks_vendor_bytes_after_manifest_read(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         manifest = recovery.ops.manifest
         before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file()}
@@ -613,8 +628,7 @@ class RecoveryConformance(unittest.TestCase):
 
     @unittest.skipIf(os.name != "posix", "POSIX read-only destination replacement")
     def test_adoption_rollback_atomically_restores_read_only_destination(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         preview = recovery.sync_adopter(canonical, target, sha, "gabned/provelume.com", check=True)
         first = target / preview["changed_paths"][0]
@@ -644,8 +658,7 @@ class RecoveryConformance(unittest.TestCase):
         assert first.read_bytes() == original and stat.S_IMODE(first.stat().st_mode) == 256
 
     def test_adoption_wrong_target_or_dirty_canonical_cannot_write(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         with self.assertRaisesRegex(ValueError, "target repository"):
             recovery.sync_adopter(canonical, target, sha, "brickms/brickms")
@@ -654,8 +667,7 @@ class RecoveryConformance(unittest.TestCase):
             recovery.sync_adopter(canonical, target, sha, "gabned/provelume.com")
 
     def test_brick_adoption_updates_the_execution_adapter_pin_together(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         command(target, "remote", "set-url", "origin", "https://github.com/brickms/brickms.git")
         adapter = target / "scripts/agent/protocol-v1-2.py"
@@ -682,8 +694,7 @@ class RecoveryConformance(unittest.TestCase):
             assert adapter.stat().st_mode & stat.S_IXUSR
 
     def test_adoption_does_not_overwrite_edited_generated_guidance(self):
-        tmp_path = self.tmp_path
-        adoption = make_adoption(tmp_path)
+        adoption = self.make_adoption()
         canonical, target, sha = adoption
         recovery.sync_adopter(canonical, target, sha, "gabned/provelume.com")
         guidance = target / "AGENTS.md"
