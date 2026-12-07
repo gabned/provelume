@@ -13,6 +13,7 @@ from .folder_source_model import FolderSourceError
 from .index_evidence import publish_once
 from .maintenance_local_files import open_local_directory
 from .operations import OperationLedger
+from .paths import native_path
 from .review_decisions import checked_path
 from .review_effects import ReviewDenied, ReviewUnavailable, relative_path
 from .setup_trial_authority import ROOT, operation_id, read_record
@@ -162,8 +163,8 @@ def eligible_inputs(store, source_id, root, files):
         raise FolderSourceError("The explicit setup application needs recovery") from exc
     baseline_path = f"{BASELINES}/{source_id}.json"
     claims_path = f"{CLAIMS}/{source_id}"
-    if (not checked_path(store, baseline_path).exists()
-            and not checked_path(store, claims_path).exists()):
+    if (not native_path(checked_path(store, baseline_path)).exists()
+            and not native_path(checked_path(store, claims_path)).exists()):
         return files
     try:
         baseline = _baseline(store, source_id)
@@ -175,7 +176,7 @@ def eligible_inputs(store, source_id, root, files):
         with open_local_directory(root) as (_path, binding):
             if baseline is not None and binding != baseline["root_binding"]:
                 raise ReviewDenied("The setup Source root changed before observation")
-            directory = checked_path(store, claims_path)
+            directory = native_path(checked_path(store, claims_path))
             if directory.exists():
                 for index, path in enumerate(directory.iterdir()):
                     if index >= 1000 or path.suffix != ".json":
@@ -197,7 +198,7 @@ def eligible_inputs(store, source_id, root, files):
 def baseline_findings(store):
     findings = []
     try:
-        root = checked_path(store, BASELINES)
+        root = native_path(checked_path(store, BASELINES))
         if root.exists():
             for index, path in enumerate(root.iterdir()):
                 if index >= 128 or path.suffix != ".json":

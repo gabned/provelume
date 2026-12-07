@@ -50,7 +50,7 @@ DETECTION_KINDS = frozenset(
 CLASS_COVERAGE_STATES = frozenset({"inventoried", "not_selected", "unavailable"})
 
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9A-Za-z]+)*(?:[-+][0-9A-Za-z.-]+)?\Z")
-_CONSTRAINT = re.compile(r"(==|>=|<=|>|<)([0-9]+(?:\.[0-9A-Za-z]+)*)\Z")
+_CONSTRAINT = re.compile(r"(==|!=|>=|<=|>|<)([0-9]+(?:\.[0-9A-Za-z]+)*)\Z")
 _COMPONENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}\Z")
 _REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
@@ -282,6 +282,7 @@ def _matches(version: str, constraint: str | None) -> bool:
         compared = _compare(version, expected)
         if not {
             "==": compared == 0,
+            "!=": compared != 0,
             ">=": compared >= 0,
             "<=": compared <= 0,
             ">": compared > 0,
