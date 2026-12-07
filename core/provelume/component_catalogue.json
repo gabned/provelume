@@ -122,7 +122,7 @@
       "expected_sha256": null,
       "required": true,
       "approved_version": null,
-      "version_constraint": ">=1.45.2,<1.46",
+      "version_constraint": "!=1.46.0",
       "platforms": ["any"],
       "detection": {"kind": "distribution", "value": "opentelemetry-api"},
       "sbom_required": true,

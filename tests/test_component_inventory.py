@@ -90,6 +90,22 @@ def test_inventory_covers_component_classes_and_keeps_states_distinct() -> None:
 
 
 @pytest.mark.parametrize("version,status", [
+    ("1.45.2", "installed"),
+    ("1.46.0", "incompatible"),
+    ("1.46.1", "installed"),
+])
+def test_telemetry_inventory_excludes_the_incompatible_api(version, status):
+    inventory = ComponentInventory(
+        distribution_versions={**VERSIONS, "opentelemetry-api": version},
+        executable_present=lambda _name: False,
+        python_version="3.12.16",
+        platform_name="windows",
+    ).read()
+    row = next(row for row in inventory["components"] if row["id"] == "python.opentelemetry-api")
+    assert row["status"] == status
+
+
+@pytest.mark.parametrize("version,status", [
     ("6.20.0", "incompatible"),
     ("6.21.1", "incompatible"),
     ("6.21.2", "incompatible"),
