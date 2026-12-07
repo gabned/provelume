@@ -1,11 +1,13 @@
 """Explicit feed registration and bounded reads; no payload/credential diagnostics."""
 
 import json
+import time
 from pathlib import Path
 
 from .connector_model import ConnectorError
 from .google_credentials import GoogleCredentialError
-from .icalendar_feeds import IcalendarFeeds, _local_path
+from .icalendar_feeds import IcalendarFeeds, read_local_file
+from .productivity_connectors import MAX_READ_SECONDS
 from .productivity_contract import ProductivityError, require
 from .productivity_jobs import ProductivityJobs
 from .service import ProvelumeInstance
@@ -45,9 +47,10 @@ def handle_icalendar_command(options):
             if options.command == "icalendar-add":
                 location, authorization = options.local, None
                 if options.https_location_file is not None:
-                    path = _local_path(options.https_location_file, instance.root)
-                    require(path.stat().st_size <= 16384, "limit")
-                    record = json.loads(path.read_bytes())
+                    raw = read_local_file(options.https_location_file, instance.root,
+                                          maximum=16384,
+                                          deadline=time.monotonic() + MAX_READ_SECONDS)
+                    record = json.loads(raw)
                     require(type(record) is dict and set(record) <= {"url", "authorization"})
                     location, authorization = record["url"], record.get("authorization")
                 result = manager.add(name=options.name,

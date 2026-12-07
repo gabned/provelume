@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from collections.abc import Mapping
 from datetime import datetime
@@ -161,7 +160,7 @@ def _load_config(store: InstanceStore) -> tuple[dict[str, Any] | None, str | Non
 
 def _load_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        with path.open("r", encoding="utf-8") as handle:
+        with native_path(path).open("r", encoding="utf-8") as handle:
             value = json.load(handle)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return None, str(exc)
@@ -1050,13 +1049,8 @@ def _canonical_records(
     errors: list[dict[str, str]],
 ) -> dict[str, dict[str, dict[str, Any]]]:
     records: dict[str, dict[str, dict[str, Any]]] = {}
-    root = store.paths.root
-    reference_root = native_path(root) if os.name == "nt" else root
     for kind in CANONICAL_KINDS:
-        directory = store.paths.canonical_dir(kind)
-        # Canonical file names can cross MAX_PATH inside a restore stage.
-        if os.name == "nt":
-            directory = native_path(directory)
+        directory = native_path(store.paths.canonical_dir(kind))
         selected: dict[str, dict[str, Any]] = {}
         records[kind] = selected
         if directory.is_symlink() or directory.is_junction():
@@ -1100,7 +1094,7 @@ def _canonical_records(
                 )
                 continue
         for path in sorted(directory.glob("*.json")):
-            relative = path.relative_to(reference_root).as_posix()
+            relative = path.relative_to(native_path(store.paths.root)).as_posix()
             if path.is_symlink() or path.is_junction():
                 errors.append(
                     _finding(

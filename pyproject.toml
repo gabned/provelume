@@ -16,6 +16,8 @@ dependencies = [
   "icalendar==7.3.0",
   "python-dateutil==4.0.0",
   "keyring>=25.6,<26; sys_platform != 'win32'",
+  # OpenTelemetry 1.46.0 broke positional get_logger() calls in older FastAPI releases.
+  "opentelemetry-api!=1.46.0",
   "pypdf>=6.21.4,<7",
   "qrcode==8.2",
   "pyyaml>=6,<7",

@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import stat
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -26,6 +27,7 @@ from provelume.instance_schema import (
     MIGRATION_2_TO_3,
 )
 from provelume.instance_validation import inspect_instance
+from provelume.paths import native_path
 from provelume.service import ProvelumeInstance
 from provelume.storage import CANONICAL_KINDS, InstanceStore
 
@@ -352,6 +354,69 @@ def test_backup_and_verification_stream_files_without_path_read_bytes(
     backup = instance.backup(destination=tmp_path / "streamed.zip")
 
     assert verify_backup(backup["archive"])["status"] == "valid"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long path I/O")
+def test_backup_archives_and_restores_known_long_paths(tmp_path: Path) -> None:
+    # The caller supplies ordinary paths. Only the private fixture cleanup needs
+    # an extended path on Windows hosts without global long-path support.
+    with tempfile.TemporaryDirectory(dir=native_path(tmp_path)) as temporary:
+        work = tmp_path / Path(temporary).name
+        instance = ProvelumeInstance.initialise(work / "instance")
+        relative = Path("originals") / ("a" * 96) / ("b" * 96) / "original.txt"
+        source = instance.root / relative
+        expected = b"synthetic Original, independent of the manifest\n"
+        native_path(source.parent).mkdir(parents=True)
+        native_path(source).write_bytes(expected)
+        destination = work / ("c" * 96) / ("d" * 96)
+        assert len(str(source)) >= 260
+
+        backup = create_backup(instance.store, destination=destination)
+        archive = Path(backup["archive"])
+        assert archive.parent == destination and len(str(archive)) >= 260
+        with zipfile.ZipFile(native_path(archive)) as bundle:
+            member = f"payload/{relative.as_posix()}"
+            assert bundle.namelist().count(member) == 1
+            assert bundle.read(member) == expected
+        assert verify_backup(archive)["archive"] == str(archive)
+        restored = work / "restored"
+        instance_backup.extract_backup(archive, restored)
+        assert native_path(restored / relative).read_bytes() == expected
+
+
+def test_backup_aborts_if_directory_enumeration_fails(tmp_path, monkeypatch):
+    instance = ProvelumeInstance.initialise(tmp_path / "instance")
+    retained = instance.root / "state" / "retained"
+    retained.mkdir()
+    (retained / "evidence.bin").write_bytes(b"keep")
+    scandir = os.scandir
+
+    def unavailable(path):
+        if not isinstance(path, int) and native_path(path) == native_path(retained):
+            raise PermissionError("synthetic unavailable directory")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", unavailable)
+    archive = tmp_path / "snapshot.zip"
+    with pytest.raises(BackupError, match="cannot be read"):
+        create_backup(instance.store, destination=archive)
+    assert not archive.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink and parent resolution")
+def test_backup_directory_after_symlink_parent_can_end_in_zip(tmp_path: Path) -> None:
+    instance = ProvelumeInstance.initialise(tmp_path / "instance")
+    child = tmp_path / "selected" / "child"
+    child.mkdir(parents=True)
+    destination = child.parent / "snapshots.zip"
+    destination.mkdir()
+    link = tmp_path / "shortcut"
+    link.symlink_to(child, target_is_directory=True)
+
+    report = instance.backup(destination=link / ".." / destination.name)
+    archive = Path(report["archive"])
+    assert archive.parent == destination
+    assert verify_backup(archive)["status"] == "valid"
 
 
 def test_backup_refuses_to_overwrite_existing_archive(tmp_path: Path) -> None:
