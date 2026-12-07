@@ -128,7 +128,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_concordia_search_inputs.py', 97, 39634),
     ('tests/test_concordia_search_s08.py', 54, 17739),
     ('tests/test_concordia_task_writeback_s15.py', 38, 18265),
-    ('tests/test_concordia_tududi_s14.py', 28, 63876),
+    ('tests/test_concordia_tududi_s14.py', 28, 64992),
     ('tests/test_concordia_ui_s07.py', 32, 7860),
     ('tests/test_config_decode_reuse.py', 20, 70),
     ('tests/test_config_inspection_reuse.py', 11, 221),
