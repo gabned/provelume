@@ -421,3 +421,7 @@ icalendar==7.3.0 \
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
     # via Concordia S12 pure-wheel addition
+
+opentelemetry-api==1.45.2 \
+    --hash=sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34
+    # via -r build-lock/windows-py312-x86_64.in
