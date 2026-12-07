@@ -30,6 +30,9 @@ DISABLE_ENV = "PROVELUME_WINDOWS_SHARD_DISABLE"
 # unmeasured modules, new modules and count mismatches keep the count fallback.
 # The consumer row uses its 186 complete cases from 45513976149/a1,
 # job 138868531396, artifact 14976054149. The interrupted shard remains failed.
+# Transfer uses the larger complete 38-case measurement from artifacts
+# 14873862484 and 14876315602. Component inventory uses its 23-case
+# measurement from run 47781093700, attempt 1.
 # No failed/interrupted module, execution budget or CPU causal finding is used.
 # Original artifacts and exact-source proof: windows-ci-concordia-costs-20261108.md
 # under docs/qualification. Original accepted-main hints remain in Git history.
@@ -41,6 +44,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_action_notifications.py', 65, 982),
     ('tests/test_agent_protocol_consumer.py', 186, 297137),
     ('tests/test_agent_protocol_consumer_scope.py', 37, 42),
+    ('tests/test_agent_protocol_transfer.py', 38, 81870),
     ('tests/test_agent_protocol_v1_2.py', 15, 121588),
     ('tests/test_agent_protocol_v1_2_1.py', 47, 209),
     ('tests/test_agent_protocol_v1_4.py', 21, 10),
@@ -97,7 +101,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_classification_review.py', 32, 14444),
     ('tests/test_cli.py', 9, 137),
     ('tests/test_cli_parser_selection.py', 6, 5196),
-    ('tests/test_component_inventory.py', 20, 832),
+    ('tests/test_component_inventory.py', 23, 898),
     ('tests/test_concordia_asana_s13.py', 26, 56566),
     ('tests/test_concordia_capture_marker_fixture.py', 2, 1),
     ('tests/test_concordia_connectors_s10.py', 42, 1530),
