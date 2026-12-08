@@ -32,7 +32,9 @@ def post(client, step, action, **fields):
 
 
 @pytest.mark.parametrize("interface", ["current", "preview"])
-def test_six_screen_http_contract_in_all_catalogs_without_replaying_effects(tmp_path, interface, monkeypatch):
+def test_six_screen_http_contract_in_all_catalogs_without_replaying_effects(
+    tmp_path, interface, monkeypatch,
+):
     instance = ProvelumeInstance.initialise(tmp_path / "space")
     shell = ShellSettingsManager(tmp_path / "launcher.json", default_settings())
     shell.set_interface_mode(interface, expected_revision=0)
