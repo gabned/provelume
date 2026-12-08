@@ -41,6 +41,18 @@ def _windows_drive_type_api():
     return kernel.GetDriveTypeW
 
 
+@lru_cache(maxsize=256)
+def _mount_name_parts(encoded_mount: str) -> tuple[int, tuple[str, ...]]:
+    """Decode one kernel-escaped mount name, independently of its filesystem."""
+    mount = encoded_mount
+    for encoded, decoded in (
+        ("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\"),
+    ):
+        mount = mount.replace(encoded, decoded)
+    mount_path = Path(mount)
+    return len(mount), mount_path.parts if mount_path.is_absolute() else ()
+
+
 def absolute_local_path(value: Path | str) -> Path:
     raw = str(value)
     path = Path(raw)
@@ -81,17 +93,9 @@ def absolute_local_path(value: Path | str) -> Path:
             for row in rows:
                 left, right = row.split(" - ", 1)
                 mount = left.split()[4]
-                for encoded, decoded in (
-                    ("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\"),
-                ):
-                    mount = mount.replace(encoded, decoded)
-                # Compare normalized components once, without constructing every
-                # ancestor for every mount. Read the complete kernel observation
-                # afresh on each call; no cached locality grants survive a remount.
-                mount_path = Path(mount)
-                mount_parts = mount_path.parts
-                if mount_path.is_absolute() and parts[:len(mount_parts)] == mount_parts:
-                    matches.append((len(mount), right.split()[0]))
+                width, mount_parts = _mount_name_parts(mount)
+                if mount_parts and parts[:len(mount_parts)] == mount_parts:
+                    matches.append((width, right.split()[0]))
             filesystem = max(matches)[1] if matches else "unknown"
         except (OSError, ValueError, IndexError):
             filesystem = "unknown"
