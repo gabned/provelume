@@ -294,15 +294,15 @@ def prepare_local_directory(
             if checkpoint is not None:
                 checkpoint()
             current = current / name
+            exclusive = require_new and current == path
+            if not exclusive:
+                try:
+                    opened = stack.enter_context(open_local_directory(current))
+                    continue
+                except MaintenanceTargetError as exc:
+                    if exc.code != "target_missing":
+                        raise
             with pinned_parent(current) as (child, parent):
-                exclusive = require_new and current == path
-                if not exclusive:
-                    try:
-                        opened = stack.enter_context(open_local_directory(child))
-                        continue
-                    except MaintenanceTargetError as exc:
-                        if exc.code != "target_missing":
-                            raise
                 if checkpoint is not None:
                     checkpoint()
                 try:
