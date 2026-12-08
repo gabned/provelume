@@ -28,7 +28,9 @@ DISABLE_ENV = "PROVELUME_WINDOWS_SHARD_DISABLE"
 # S23 timing at 90538eb6 and the maximum complete timing from 16 successful
 # campaign runs, 47786963682 through 47940905525 (attempt 1). The 23-case
 # inventory, 42-case connector and 26-case Asana weights keep their later
-# reviewed measurements. Other modules keep their previous hints or fallback.
+# reviewed measurements. Every changed weight is traceable to a complete
+# measurement on the same module bytes in an original Windows artifact.
+# Other modules keep their previous hints or fallback.
 # The two held-out runs and the two timed-out runs were used for comparison.
 # See gabned/provelume#486 for the run inventory, input digests and limits.
 _COUNT_COST = 1000
@@ -37,7 +39,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_action_center_model.py', 37, 4177),
     ('tests/test_action_center_routes.py', 9, 11451),
     ('tests/test_action_notifications.py', 65, 1348),
-    ('tests/test_agent_protocol_consumer.py', 226, 236647),
+    ('tests/test_agent_protocol_consumer.py', 226, 161913),
     ('tests/test_agent_protocol_consumer_scope.py', 37, 70),
     ('tests/test_agent_protocol_transfer.py', 38, 81870),
     ('tests/test_agent_protocol_v1_2.py', 15, 145502),
@@ -48,7 +50,6 @@ _MODULE_COST_HINTS = (
     ('tests/test_agent_protocol_v1_4_2_ops.py', 247, 11961),
     ('tests/test_agent_protocol_v1_4_7.py', 63, 849),
     ('tests/test_agent_protocol_v1_4_9.py', 14, 1937),
-    ('tests/test_agent_protocol_work_check.py', 36, 7321),
     ('tests/test_agent_protocol_work_source.py', 37, 17),
     ('tests/test_ai_classification_evaluation.py', 60, 973),
     ('tests/test_ai_classification_proposals.py', 39, 22203),
