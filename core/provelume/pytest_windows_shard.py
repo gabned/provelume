@@ -111,7 +111,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_concordia_git_admission.py', 3, 742),
     ('tests/test_concordia_git_s17.py', 43, 42174),
     ('tests/test_concordia_gitea_s20.py', 30, 29961),
-    ('tests/test_concordia_github_s18.py', 32, 36484),
+    ('tests/test_concordia_github_s18.py', 32, 43080),
     ('tests/test_concordia_gitlab_s19.py', 27, 33537),
     ('tests/test_concordia_google_calendar_s11.py', 22, 27880),
     ('tests/test_concordia_icalendar_s12.py', 39, 15328),
