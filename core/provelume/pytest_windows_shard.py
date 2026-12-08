@@ -28,8 +28,8 @@ DISABLE_ENV = "PROVELUME_WINDOWS_SHARD_DISABLE"
 # Rounded setup/call/teardown milliseconds for 278 complete, non-failing modules.
 # All 5,960 node IDs retain native full/disjoint coverage verification. Five
 # unmeasured modules, new modules and count mismatches keep the count fallback.
-# The consumer row uses its 186 complete cases from 45513976149/a1,
-# job 138868531396, artifact 14976054149. The interrupted shard remains failed.
+# The 226-case consumer row uses the slower complete module time from the two
+# successful S16 Windows runs 47940905525/a1 and 47944733940/a1.
 # Transfer uses the larger complete 38-case measurement from artifacts
 # 14873862484 and 14876315602. Component inventory uses its 23-case
 # measurement from run 47781093700, attempt 1.
@@ -42,7 +42,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_action_center_model.py', 37, 2529),
     ('tests/test_action_center_routes.py', 9, 8370),
     ('tests/test_action_notifications.py', 65, 982),
-    ('tests/test_agent_protocol_consumer.py', 186, 297137),
+    ('tests/test_agent_protocol_consumer.py', 226, 115504),
     ('tests/test_agent_protocol_consumer_scope.py', 37, 42),
     ('tests/test_agent_protocol_transfer.py', 38, 81870),
     ('tests/test_agent_protocol_v1_2.py', 15, 121588),
