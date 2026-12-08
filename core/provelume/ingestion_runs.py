@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from .paths import native_path
 from .storage import InstanceStore
 
 INGESTION_RUN_SCHEMA_VERSION = 1
@@ -78,7 +79,7 @@ class IngestionLedger:
 
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any]:
-        with path.open("r", encoding="utf-8") as handle:
+        with native_path(path).open("r", encoding="utf-8") as handle:
             value = json.load(handle)
         if not isinstance(value, dict):
             raise ValueError(f"expected JSON object in {path}")
@@ -107,13 +108,13 @@ class IngestionLedger:
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         if _RUN_ID.fullmatch(run_id) is None:
             return None
-        path = self.runs / f"{run_id}.json"
+        path = native_path(self.runs / f"{run_id}.json")
         return self._read_json(path) if path.is_file() else None
 
     def get_item(self, item_id: str) -> dict[str, Any] | None:
         if _ITEM_ID.fullmatch(item_id) is None:
             return None
-        path = self.items / f"{item_id}.json"
+        path = native_path(self.items / f"{item_id}.json")
         return self._read_json(path) if path.is_file() else None
 
     def list_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:

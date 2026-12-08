@@ -6,9 +6,11 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from provelume import mirror_git_runtime
 from provelume.migration_permissions import make_private
 from provelume.mirror_contract import MirrorError, sha
 from provelume.mirror_git import GitMirrors, git_work, remote_ref
@@ -135,7 +137,12 @@ def test_native_git_version_bare_objects_and_bounded_input(tmp_path):
     session = GitSession(tmp_path)
     observed = session.run(["--version"])[1].decode("ascii").strip()
     print(json.dumps({"optional_git_runtime": observed, "binary": session.binary}))
-    assert session.probe() in {"2.51.1", "2.52.0", "2.56.0", "2.56.0.windows.4"}
+    expected_versions = {"2.51.1", "2.52.0", "2.56.0", "2.56.0.windows.4"}
+    if sys.platform == "linux":
+        expected_versions.add("2.56.1")
+    elif sys.platform == "win32":
+        expected_versions.add("2.56.1.windows.1")
+    assert session.probe() in expected_versions
     session.initialize_work()
     _code, oid = session.run(
         ["hash-object", "-w", "--stdin", "--no-filters"],
@@ -375,7 +382,8 @@ def test_batch_verification_rejects_changed_payload_and_oversized_object(tmp_pat
     [
         b"git version 2.43.0\n",
         b"git version 2.99.0\n",
-        b"git version 2.56.1\n",
+        b"git version 2.56.2\n",
+        b"git version 2.56.1.windows.2\n",
         b"git version unknown\n",
     ],
 )
@@ -387,6 +395,26 @@ def test_unqualified_git_versions_remain_rejected_before_operations(
     monkeypatch.setattr(session, "run", lambda *_args, **_kwargs: (0, observed))
     with pytest.raises(MirrorError, match="git_version_unsupported"):
         session.probe()
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize(
+    ("version", "qualified_platform", "line_ending"),
+    [("2.56.1", "linux", b"\n"), ("2.56.1.windows.1", "win32", b"\r\n")],
+)
+def test_git_2_56_1_profiles_are_bound_to_their_platform(
+    tmp_path, monkeypatch, platform, version, qualified_platform, line_ending
+):
+    make_private(tmp_path)
+    session = GitSession(tmp_path)
+    monkeypatch.setattr(mirror_git_runtime, "sys", SimpleNamespace(platform=platform))
+    output = f"git version {version}".encode("ascii") + line_ending
+    monkeypatch.setattr(session, "run", lambda *_args, **_kwargs: (0, output))
+    if platform == qualified_platform:
+        assert session.probe() == version
+    else:
+        with pytest.raises(MirrorError, match="git_version_unsupported"):
+            session.probe()
 
 
 @pytest.mark.parametrize("mutation", ["source", "revision", "revoke", "credentials"])
@@ -720,3 +748,53 @@ def test_native_windows_job_kills_descendant_after_parent_exit(tmp_path):
             process.close()
             if child:
                 kernel.CloseHandle(child)
+
+
+@pytest.mark.parametrize("kind", ["other_instance", "other_control", "registered_backup"])
+def test_enrolment_refuses_foreign_canonical_control_and_registered_backup_inventory(
+    tmp_path, kind
+):
+    from provelume.maintenance_targets import LocalTargetRegistry
+    from provelume.mirror_git import GitMirrors
+    from provelume.mirrors import Mirrors
+    from provelume.service import ProvelumeInstance
+    from provelume.tududi_qualification import SyntheticVault
+
+    instance = ProvelumeInstance.initialise(tmp_path / "Synthetic owner")
+    other = ProvelumeInstance.initialise(tmp_path / "Other synthetic Instance")
+    if kind == "other_instance":
+        selected = other.root / "knowledge" / "forbidden.git"
+    elif kind == "other_control":
+        parent = tmp_path / ".Other synthetic Instance.provelume"
+        parent.mkdir(exist_ok=True)
+        selected = parent / "forbidden.git"
+    else:
+        backup = instance.backup(destination=tmp_path / "Synthetic backup inventory")
+        LocalTargetRegistry(instance.store).register_archive(Path(backup["archive"]))
+        selected = tmp_path / "Synthetic backup inventory" / "forbidden.git"
+    mirrors = Mirrors(instance.store, vault=SyntheticVault())
+    mirrors.set_access(enabled=True, github=False, rsync=False, expected_revision=0, confirmed=True)
+    identity = mirrors.create_identity(
+        name="Synthetic", profile="git", credential={"reference": ""}, confirmed=True
+    )
+    row = mirrors.configure(
+        identity_id=identity["id"],
+        name="Synthetic target",
+        target={
+            "transport": "local",
+            "repository": str(selected),
+            "branch": "concordia",
+            "path": "knowledge",
+            "commit_name": "Synthetic",
+            "commit_email": "x@example.invalid",
+        },
+        scope={"kind": "instance", "id": instance.store.read_config()["instance"]["id"]},
+        include_rules={"originals": [], "attachments": [], "ai_receipts": []},
+        mode="manual",
+        confirmed=True,
+    )
+    with pytest.raises(MirrorError, match="unsafe_git_target"):
+        GitMirrors(instance.store, mirrors=mirrors).initialize_local(
+            row["id"], expected_destination_sha256=row["destination_sha256"], confirmed=True
+        )
+    assert not selected.exists()

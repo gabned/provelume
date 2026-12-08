@@ -120,11 +120,19 @@ No Concordia release is published by normal CI or this workstream.
 
 The closed candidate set is Linux Git 2.51.1 (the pinned workspace tool), Linux
 Git 2.52.0 (this development environment), Linux
-Git 2.56.0 (observed in the permanent Ubuntu CI and release-source-gate jobs), and
-Git for Windows 2.56.0.windows.4 (observed in Windows CI). Each requires its own
-native conformance evidence; admission to the candidate set is not qualification.
+Git 2.56.0 (observed in earlier Ubuntu CI and release-source-gate jobs), Linux
+Git 2.56.1 (the security update observed in the current Ubuntu runners), and
+Git for Windows 2.56.0.windows.4 and 2.56.1.windows.1 (observed in Windows CI).
+Require independent native conformance evidence for each candidate profile.
 Any other version, including another patch version, fails before transport work.
 No timing/resource/coverage limit or required test is relaxed for a version change.
+
+The installed `git-mirror-qualify` gate on S22 `eeb9e6f` used Git for Windows
+2.56.1.windows.1 and stopped at the version check with `git_version_unsupported`
+before using the transport. The original result is preserved in run 45273276439,
+attempt 1, job 138039340337, artifact 14867202766, `command-043.json`. The Windows
+version requires independent native conformance and installed evidence on the
+changed candidate.
 
 The original `a209963` Ubuntu and release dry-run source-gate failures are retained:
 they correctly reported `git_version_unsupported` on the runner's 2.56.0, which
@@ -180,3 +188,23 @@ Actual pinned-image CI, each other supported Git
 binary and the exact resulting candidate still need their own complete checks.
 No unsupported version is accepted by a range, no limit or required check changes,
 and no original result or head identity is replaced.
+## Local target boundary correction
+
+S21's independent native-folder work exposed an inherited admission defect:
+`exclude_instance_tree` excluded the active Instance but did not recognise a
+different Instance's canonical/control tree. Controlled fresh synthetic checks on
+S17 `a40624a` and S21 `aa3f3da` both enrolled a new target inside the other
+Instance's knowledge directory. Their original failure evidence is retained;
+the old exact-head CI success does not resolve this finding.
+
+The shared native local-target guard now rejects fixed Instance/backup markers
+on already admitted physical ancestors, every reserved `.name.provelume` control
+ancestor, and the parent inventories of archives explicitly registered with the
+current Instance. It neither opens foreign document/backup contents nor resolves
+offline Source/archive locators. It reads an existing private maintenance
+registry only during an explicit admission; it creates no registry/global lock
+and adds no passive GET activity. Refusal precedes target creation and every Git
+probe. New native negative cases cover the other Instance, its control tree and
+registered external backup inventory. Existing path/handle/source/limit checks
+remain. The corrected candidate requires fresh native/browser/CI/review evidence;
+no success from the superseded head is transferred.

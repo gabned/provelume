@@ -554,6 +554,163 @@ def test_project_revocation_does_not_disconnect_another_google_account(journey):
     )
 
 
+def test_project_revocation_preserves_a_reauthorized_capability(journey, monkeypatch):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    connect(manager, transport, "drive", identity)
+    old_gmail = manager._owned_reference(identity, "gmail")
+    drive = manager._owned_reference(identity, "drive")
+    send = transport.request
+
+    def finish_reauthorization(endpoint, **kwargs):
+        assert endpoint == REVOCATION_ENDPOINT
+        response = send(endpoint, **kwargs)
+        monkeypatch.setattr(transport, "request", send)
+        connect(manager, transport, "gmail", identity)
+        return response
+
+    monkeypatch.setattr(transport, "request", finish_reauthorization)
+    result = manager.revoke_project(identity, "gmail", consent=True)
+    assert result == {"status": "google_project_revoked", "affected_capabilities": 1}
+    states = {c["name"]: c["status"] for c in manager.view()["connections"][0]["capabilities"]}
+    assert states == {"gmail": "connected", "drive": "revoked", "calendar": "disconnected"}
+    current = manager._owned_reference(identity, "gmail")
+    assert current != old_gmail and current["name"] in vault.values
+    assert old_gmail["name"] not in vault.values and drive["name"] not in vault.values
+    assert manager._owned_reference(identity, "drive") is None
+
+
+@pytest.mark.parametrize("failure", ["google_account_mismatch", "google_reconnect_required"])
+def test_old_connection_test_failure_preserves_a_new_grant(journey, monkeypatch, failure):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    old = manager._owned_reference(identity, "gmail")
+    if failure == "google_reconnect_required":
+        vault.values[old["name"]]["expires_at"] = 0
+    send = transport.request
+
+    def complete_before_failure(endpoint, **kwargs):
+        monkeypatch.setattr(transport, "request", send)
+        connect(manager, transport, "gmail", identity)
+        if failure == "google_reconnect_required":
+            assert endpoint == TOKEN_ENDPOINT and kwargs["fields"]["grant_type"] == "refresh_token"
+            raise GoogleConnectionError(failure)
+        assert endpoint == PROFILE_ENDPOINTS["gmail"]
+        return {"emailAddress": "different@example.invalid"}
+
+    monkeypatch.setattr(transport, "request", complete_before_failure)
+    with pytest.raises(GoogleConnectionError) as caught:
+        manager.test(identity, "gmail")
+    assert caught.value.code == failure
+    current = manager._owned_reference(identity, "gmail")
+    assert current != old and current["name"] in vault.values and old["name"] not in vault.values
+    assert (
+        manager.sources.capability_record(identity, "gmail")["authorization_status"] == "authorized"
+    )
+
+
+def test_disconnect_clears_a_legacy_canonical_grant_without_a_device_link(journey):
+    _, manager, vault, transport = journey
+    _, gmail = connect(manager, transport)
+    identity = gmail["instance_id"]
+    reference = manager._owned_reference(identity, "gmail")
+    manager.sources.authorize_capability(
+        identity, "gmail", credential_reference=reference, consent=True
+    )
+    vault.delete(manager._link_slot(identity, "gmail"))
+    assert manager.disconnect(identity, "gmail") == {
+        "status": "google_disconnected",
+        "remote_mutation_attempted": False,
+    }
+    state = manager.sources._instance_record(identity)["capabilities"]["gmail"]
+    assert state["authorization_status"] == "revoked" and state["credential_reference"] is None
+    assert reference["name"] not in vault.values
+
+
+@pytest.mark.parametrize("control", ["connection", "job"])
+@pytest.mark.parametrize("denied", ["refresh", "read-after-refresh"])
+@pytest.mark.parametrize("rotate", [False, True], ids=["same-revision", "later-rotation"])
+def test_authorization_failure_marks_only_the_observed_grant(
+    journey, monkeypatch, control, denied, rotate
+):
+    from urllib.error import HTTPError
+
+    from provelume import google_connection
+    from provelume.google_adapters import GoogleApiAdapter
+    from provelume.google_contract import GoogleAuthorizationError
+    from provelume.google_credentials import write_google_grant
+    from provelume.google_jobs import GoogleJobManager
+
+    instance, manager, vault, transport = journey
+    _, connected = connect(manager, transport)
+    identity, source = connected["instance_id"], connected["source_id"]
+    manager.sources.set_capability_state(identity, "gmail", "enabled")
+    manager.sources.set_source_state(source, "enabled")
+    before = manager.sources.capability_record(identity, "gmail")
+    slot = manager._owned_reference(identity, "gmail")["name"]
+    write_google_grant(vault, slot, {**vault.read(slot), "expires_at": 0})
+
+    def rotate_if_requested():
+        if rotate:
+            write_google_grant(vault, slot, {**vault.read(slot), "refresh_token": "fixture-later"})
+
+    def resolver(reference, **_options):
+        try:
+            return resolve_google_credential(reference, vault=vault, transport=transport)
+        except GoogleAuthorizationError:
+            # The resolver has classified the denial; deliver it after an independent rotation.
+            rotate_if_requested()
+            raise
+
+    send = transport.request
+
+    def google_response(endpoint, **options):
+        if endpoint == TOKEN_ENDPOINT:
+            assert options["fields"]["grant_type"] == "refresh_token"
+            if denied == "refresh":
+                raise GoogleConnectionError("google_reconnect_required")
+            return {**send(endpoint, **options), "access_token": "fixture-refreshed"}
+        assert endpoint == PROFILE_ENDPOINTS["gmail"] and options["token"] == "fixture-refreshed"
+        rotate_if_requested()
+        raise GoogleConnectionError("google_reconnect_required")
+
+    monkeypatch.setattr(transport, "request", google_response)
+    if control == "connection":
+        monkeypatch.setattr(google_connection, "resolve_google_credential", resolver)
+        with pytest.raises(GoogleConnectionError) as caught:
+            manager.test(identity, "gmail")
+        assert caught.value.code == "google_reconnect_required"
+    else:
+        adapter = GoogleApiAdapter(credential_resolver=resolver, vault=vault)
+
+        def reject_get(request, *, timeout):
+            assert denied == "read-after-refresh" and timeout > 0
+            assert request.get_header("Authorization") == "Bearer fixture-refreshed"
+            rotate_if_requested()
+            raise HTTPError(request.full_url, 401, "synthetic denial", {}, None)
+
+        monkeypatch.setattr(adapter._opener, "open", reject_get)
+        instance.scheduler._google_manager_factory = lambda store: GoogleJobManager(
+            store, adapter=adapter
+        )
+        queued = instance.google.queue(source, guided=True)
+        job_id = queued["job"]["id"]
+        assert instance.run_google_job(job_id)["status"] == "manual_intervention"
+        assert instance.get_google_job(job_id)["google_run"]["error_codes"] == [
+            "google_authorization_expired"
+        ]
+        assert instance.store.list_canonical("email-messages") == []
+
+    current = manager.sources._instance_record(identity)["capabilities"]["gmail"]
+    if rotate:
+        assert current == before and vault.read(slot)["refresh_token"] == "fixture-later"
+    else:
+        assert current["authorization_status"] == "reauthorization_required"
+        assert current["revision"] == before["revision"] + 1
+
+
 def test_remote_revoke_disables_every_affected_capability_even_if_secret_cleanup_fails(journey):
     _, manager, vault, transport = journey
     _, first = connect(manager, transport)
@@ -567,6 +724,60 @@ def test_remote_revoke_disables_every_affected_capability_even_if_secret_cleanup
         manager.revoke_project(first["instance_id"], "gmail", consent=True)
     states = {c["name"]: c["status"] for c in manager.view()["connections"][0]["capabilities"]}
     assert states == {"gmail": "revoked", "drive": "revoked", "calendar": "disconnected"}
+
+
+@pytest.mark.parametrize("capability", ["gmail", "drive"])
+def test_second_page_denial_marks_the_grant_despite_first_page_progress(
+    journey, monkeypatch, capability
+):
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from provelume.google_adapters import GoogleApiAdapter
+    from provelume.google_jobs import GoogleJobManager
+
+    instance, manager, vault, transport = journey
+    _, connected = connect(manager, transport, capability)
+    identity, source = connected["instance_id"], connected["source_id"]
+    manager.sources.set_capability_state(identity, capability, "enabled")
+    manager.sources.set_source_state(source, "enabled")
+    initial = manager.sources.configuration_fingerprints(source)
+    adapter = GoogleApiAdapter(
+        vault=vault,
+        credential_resolver=lambda ref: resolve_google_credential(
+            ref, vault=vault, transport=transport
+        ),
+    )
+    pages = []
+
+    def open_page(request, *, timeout):
+        assert timeout > 0
+        page = parse_qs(urlsplit(request.full_url).query).get("pageToken")
+        pages.append(page)
+        if page is None:
+            response = BytesIO(b'{"nextPageToken":"second"}')
+            response.headers = Message()
+            response.headers["Content-Type"] = "application/json"
+            return response
+        assert page == ["second"]
+        raise HTTPError(request.full_url, 401, "synthetic denial", {}, None)
+
+    monkeypatch.setattr(adapter._opener, "open", open_page)
+    instance.scheduler._google_manager_factory = lambda store: GoogleJobManager(
+        store, adapter=adapter
+    )
+    job_id = instance.google.queue(source, guided=True)["job"]["id"]
+    assert instance.run_google_job(job_id)["status"] == "manual_intervention"
+    assert instance.get_google_job(job_id)["google_run"]["error_codes"] == [
+        "google_authorization_expired"
+    ]
+    assert pages == [None, ["second"]]
+    assert manager.sources.configuration_fingerprints(source)["source"] != initial["source"]
+    assert manager.sources.source_record(source)["cursor"]["provider_cursor"] == "second"
+    current = manager.sources._instance_record(identity)["capabilities"][capability]
+    assert current["authorization_status"] == "reauthorization_required"
+    assert current["revision"] == initial["capability_revision"] + 1
 
 
 def test_credential_store_never_selects_a_plaintext_backend(monkeypatch):
