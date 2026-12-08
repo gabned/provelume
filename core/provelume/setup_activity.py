@@ -75,10 +75,11 @@ def attach_setup_routes(app, instance, templates, context_factory, shell_manager
             trial["permit"]["ocr_required"] == choices["ocr"] and
             trial["permit"]["languages"] == choices["languages"])
         capability = None
-        with suppress(OcrContractError, OSError, ValueError):
-            capability = instance.ocr.capability(replace(instance.ocr.configured_settings(),
-                                                       mode="automatic",
-                                                       languages=tuple(choices["languages"])))
+        if step == "ocr":
+            with suppress(OcrContractError, OSError, ValueError):
+                capability = instance.ocr.capability(replace(instance.ocr.configured_settings(),
+                                                           mode="automatic",
+                                                           languages=tuple(choices["languages"])))
         preview = None
         blocked = None
         using_application = application and application.get("plan") and (
