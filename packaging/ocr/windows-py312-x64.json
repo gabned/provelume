@@ -6,6 +6,12 @@
   "vcpkg": {
     "repository": "https://github.com/microsoft/vcpkg",
     "commit": "9a5dfef5d1a0438a7d24856a85bd60f309d355e9",
+    "tool": {
+      "release_tag": "2026-10-29",
+      "asset_id": 690264732,
+      "size_bytes": 6836024,
+      "sha256": "191ee64b0887af80aad3eff6c5e888ab733d3ef2182885ed4747b4574c201834"
+    },
     "triplet": "x64-windows-static-release",
     "port": "tesseract",
     "version": "5.5.3",

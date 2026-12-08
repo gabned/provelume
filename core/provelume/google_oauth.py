@@ -6,6 +6,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
+from copy import deepcopy
 from threading import Lock
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -20,7 +21,14 @@ from .google_contract import (
     GoogleAdapterError,
     GoogleAuthorizationError,
 )
-from .google_credentials import GoogleCredentialError, GoogleCredentialVault
+from .google_credentials import (
+    GoogleCredentialError,
+    GoogleCredentialVault,
+    delete_google_grant,
+    note_google_grant,
+    replace_google_grant,
+    write_google_grant,
+)
 from .oauth_authorization import InstalledAppAuthorizationParameters, InstalledAppTokenExchange
 
 AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -217,7 +225,8 @@ class GoogleInstalledAppAdapter:
         ).hexdigest()
         if self.expected_binding and not hmac.compare_digest(binding, self.expected_binding):
             raise GoogleConnectionError("google_account_mismatch")
-        self.vault.write(
+        write_google_grant(
+            self.vault,
             self.slot,
             {
                 **tokens,
@@ -236,11 +245,11 @@ class GoogleInstalledAppAdapter:
 
     def discard(self) -> None:
         if self.staged:
-            self.vault.delete(self.slot)
+            delete_google_grant(self.vault, self.slot)
             self.staged = False
 
 
-def resolve_google_credential(reference, *, vault=None, transport=None) -> str:
+def resolve_google_credential(reference, *, vault=None, transport=None, before_refresh=None) -> str:
     """Called only after the existing Source/connector/global network gates."""
     vault = vault or GoogleCredentialVault()
     transport = transport or GoogleOAuthTransport()
@@ -248,23 +257,40 @@ def resolve_google_credential(reference, *, vault=None, transport=None) -> str:
     try:
         with _REFRESH_LOCK:
             record = vault.read(slot)
+            note_google_grant(vault, slot, record)
             if record is None:
                 raise GoogleAuthorizationError(expired=True)
             if time.time() + 60 < record["expires_at"]:
                 return _token(record["access_token"])
+            record = deepcopy(record)
             client = record["client"]
-            raw = transport.request(
-                TOKEN_ENDPOINT,
-                fields={
-                    "client_id": client["client_id"],
-                    "client_secret": client["client_secret"],
-                    "refresh_token": _token(record["refresh_token"]),
-                    "grant_type": "refresh_token",
-                },
+            fields = {
+                "client_id": client["client_id"],
+                "client_secret": client["client_secret"],
+                "refresh_token": _token(record["refresh_token"]),
+                "grant_type": "refresh_token",
+            }
+            if before_refresh is not None:
+                before_refresh()
+            try:
+                raw = transport.request(TOKEN_ENDPOINT, fields=fields)
+                tokens = validated_tokens(raw, record["capability"], previous=record)
+            except GoogleConnectionError as exc:
+                if exc.code not in {"google_reconnect_required", "google_scope_mismatch"}:
+                    raise
+                if vault.read(slot) == record:
+                    raise
+                raise GoogleAdapterError(
+                    "google_input_changed", "Google grant changed during refresh"
+                ) from exc
+            else:
+                refreshed = {**record, **tokens}
+                if replace_google_grant(vault, slot, record, refreshed):
+                    note_google_grant(vault, slot, refreshed)
+                    return tokens["access_token"]
+            raise GoogleAdapterError(
+                "google_input_changed", "Google grant changed during refresh"
             )
-            tokens = validated_tokens(raw, record["capability"], previous=record)
-            vault.write(slot, {**record, **tokens})
-            return tokens["access_token"]
     except GoogleConnectionError as exc:
         if exc.code == "google_connection_failed":
             raise GoogleAdapterError(

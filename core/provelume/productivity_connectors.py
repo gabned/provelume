@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import time
 from copy import deepcopy
+from os import scandir
 
 from .connector_model import connector_instance_lifecycle, connector_source_lifecycle
 from .connectors import ConnectorManager
 from .index_evidence import publish_once
 from .instance_lifecycle import InstanceLifecycleManager
+from .paths import long_path_for_io
 from .productivity_contract import (
     MAX_SESSION_BYTES,
     READ_CAPABILITIES,
@@ -47,6 +49,24 @@ def read_preview(authority, items, originals, responses, checkpoint, mode, *, pa
     return value
 
 
+def _policy_revision_names(store, relative):
+    names = []
+    try:
+        directory = long_path_for_io(checked_path(store, relative))
+        try:
+            entries = scandir(directory)
+        except FileNotFoundError:
+            return names
+        with entries as listing:
+            for entry in listing:
+                if entry.name.lower().endswith(".json"):
+                    require(len(names) <= MAX_POLICY_REVISIONS, "limit")
+                    names.append(entry.name)
+    except OSError:
+        raise ProductivityError("integrity") from None
+    return sorted(names)
+
+
 class ProductivityConnectors:
     def __init__(self, store):
         self.store = store
@@ -62,13 +82,11 @@ class ProductivityConnectors:
 
     def policy(self, source_id):
         self._records(source_id)
-        directory = checked_path(self.store, f"{ROOT}/{source_id}/policies")
-        paths = sorted(directory.glob("*.json")) if directory.is_dir() else []
-        require(len(paths) <= MAX_POLICY_REVISIONS, "limit")
+        relative = f"{ROOT}/{source_id}/policies"
         previous = None
-        for revision, path in enumerate(paths, 1):
-            require(path.name == f"{revision:06d}.json", "integrity")
-            value = read_json(self.store, path.relative_to(self.store.paths.root).as_posix())
+        for revision, name in enumerate(_policy_revision_names(self.store, relative), 1):
+            require(name == f"{revision:06d}.json", "integrity")
+            value = read_json(self.store, f"{relative}/{name}")
             require(type(value) is dict and set(value) == {
                 "schema", "instance_id", "source_id", "revision", "previous_sha256",
                 "capabilities", "mode"}, "integrity")
@@ -82,6 +100,9 @@ class ProductivityConnectors:
                     and set(value["capabilities"]) <= READ_CAPABILITIES
                     and type(value["mode"]) is str
                     and value["mode"] in {"disabled", "manual", "scheduled"}, "integrity")
+            if revision > MAX_POLICY_REVISIONS:
+                require(previous["mode"] != "disabled" and value["mode"] == "disabled"
+                        and not value["capabilities"], "integrity")
             previous = value
         return previous
 
@@ -101,7 +122,12 @@ class ProductivityConnectors:
             previous = self.policy(source_id)
             revision = previous["revision"] if previous else 0
             require(type(expected_revision) is int and revision == expected_revision, "stale")
-            require(revision < MAX_POLICY_REVISIONS, "limit")
+            if revision >= MAX_POLICY_REVISIONS - 1:
+                require(mode == "disabled", "limit")
+            if revision >= MAX_POLICY_REVISIONS:
+                # A legacy history ending in an active grant still needs one revocation.
+                require(revision == MAX_POLICY_REVISIONS and previous["mode"] != "disabled"
+                        and not capabilities, "limit")
             value = {"schema": "productivity-source-consent/v1",
                      "instance_id": self.store.read_config()["instance"]["id"],
                      "source_id": source_id, "revision": revision + 1,
@@ -139,6 +165,12 @@ class ProductivityConnectors:
     def preview(self, source_id, capability, adapter, *, expected_authority, credentials=None,
                 scheduled=False, cancelled=lambda: False):
         """Read a bounded session; no cursor or canonical mutation on preview/failure."""
+        deadline = time.monotonic() + MAX_READ_SECONDS
+
+        def check_active():
+            require(not cancelled(), "cancelled")
+            require(time.monotonic() < deadline, "deadline")
+
         admitted = self.authority(source_id, capability, scheduled=scheduled)
         require(admitted["sha256"] == expected_authority, "stale")
         identity, source, _definition = self._records(source_id)
@@ -147,31 +179,30 @@ class ProductivityConnectors:
             require(credentials is not None, "authorization_required")
             authorization = credentials.resolve(identity["id"], capability).validate(
                 identity["id"], capability)
-        deadline, cursor, seen, items = time.monotonic() + MAX_READ_SECONDS, None, set(), []
+        cursor, seen, items = None, set(), []
         originals, original_sizes, responses, snapshot_mode = [], {}, [], None
         for _page_number in range(MAX_READ_PAGES):
-            require(not cancelled(), "cancelled")
-            require(time.monotonic() < deadline, "deadline")
+            check_active()
             require(self.authority(source_id, capability, scheduled=scheduled) == admitted, "stale")
             if authorization is not None:
                 current = credentials.resolve(identity["id"], capability).validate(
                     identity["id"], capability)
                 require(current.revision_sha256 == authorization.revision_sha256, "stale")
-            page = adapter.read_page(identity=deepcopy(identity), source=deepcopy(source),
-                                     cursor=cursor, credential=deepcopy(
-                                         current.payload) if authorization else None).validate()
-            require(snapshot_mode is None or snapshot_mode == page.snapshot_mode, "response")
-            snapshot_mode = page.snapshot_mode
-            if page.response is not None:
-                responses.append((page.response, page.media_type))
-                original_sizes[hashlib.sha256(page.response).hexdigest()] = len(page.response)
-            require(not cancelled(), "cancelled")
-            require(time.monotonic() < deadline, "deadline")
+            request = {"identity": deepcopy(identity), "source": deepcopy(source), "cursor": cursor,
+                       "credential": deepcopy(current.payload) if authorization else None}
+            check_active()
+            page = adapter.read_page(**request).validate(capability=admitted["capability"])
+            check_active()
             require(self.authority(source_id, capability, scheduled=scheduled) == admitted, "stale")
             if authorization is not None:
                 require(credentials.resolve(identity["id"], capability).validate(
                     identity["id"], capability).revision_sha256 == authorization.revision_sha256,
                     "stale")
+            require(snapshot_mode is None or snapshot_mode == page.snapshot_mode, "response")
+            snapshot_mode = page.snapshot_mode
+            if page.response is not None:
+                responses.append((page.response, page.media_type))
+                original_sizes[hashlib.sha256(page.response).hexdigest()] = len(page.response)
             items.extend(deepcopy(page.items))
             originals.extend(zip(page.originals, [page.media_type] * len(page.originals),
                                  strict=True)
@@ -184,8 +215,10 @@ class ProductivityConnectors:
             if page.next_cursor is None:
                 keys = [item["remote_id"] for item in items]
                 require(len(keys) == len(set(keys)), "duplicate")
-                return read_preview(admitted, items, originals, responses,
-                                    page.checkpoint, snapshot_mode)
+                result = read_preview(admitted, items, originals, responses,
+                                      page.checkpoint, snapshot_mode)
+                check_active()
+                return result
             require(page.next_cursor not in seen, "cursor_loop")
             seen.add(page.next_cursor)
             cursor = page.next_cursor
@@ -195,7 +228,7 @@ class ProductivityConnectors:
         """One actual provider page, explicitly distinct from Source completeness."""
         authority = self.authority(source_id, capability, scheduled=scheduled)
         require(authority["sha256"] == expected_authority, "stale")
-        page.validate()
+        page.validate(capability=authority["capability"])
         require(len(page.originals) == len(page.items), "original_required")
         return read_preview(authority, deepcopy(list(page.items)),
             list(zip(page.originals, [page.media_type] * len(page.originals), strict=True)),

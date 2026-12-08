@@ -38,7 +38,7 @@ from .ocr_contract import (
 )
 from .ocr_renderer import PdfiumPillowRenderer
 from .ocr_tesseract import TesseractCliAdapter
-from .paths import safe_instance_path
+from .paths import native_path, safe_instance_path
 from .scheduler import SchedulerCoordinator, schedule_payload
 from .scheduler_control import CooperativeStop
 from .scheduler_model import idempotency_digest
@@ -490,7 +490,7 @@ class OcrJobManager:
         return adapter, renderer
 
     def _request_for_job(self, job: Mapping[str, Any]) -> dict[str, Any]:
-        path = self.requests / f"{job['idempotency_key']}.json"
+        path = native_path(self.requests / f"{job['idempotency_key']}.json")
         if path.is_symlink() or not path.is_file():
             raise OcrContractError(
                 "ocr_contract_violation", "Durable OCR request is missing"

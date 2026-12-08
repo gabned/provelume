@@ -42,8 +42,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Pinned native build source acquisition failed." }
     git -C $Vcpkg checkout --detach $Lock.vcpkg.commit
     if ($LASTEXITCODE -ne 0) { throw "Pinned native build source checkout failed." }
-    & "$Vcpkg/bootstrap-vcpkg.bat" -disableMetrics
-    if ($LASTEXITCODE -ne 0) { throw "Native source builder bootstrap failed." }
+    & $BuildPython -I "$SourceRoot/scripts/acquire_ocr_vcpkg.py" $Vcpkg
+    if ($LASTEXITCODE -ne 0) { throw "Locked native source builder acquisition failed." }
+    & "$Vcpkg/vcpkg.exe" version --disable-metrics
+    if ($LASTEXITCODE -ne 0) { throw "Native source builder version check failed." }
+    Set-Content -LiteralPath "$Vcpkg/vcpkg.disable-metrics" -Value ""
     $env:VCPKG_BINARY_SOURCES = "clear"
     $env:VCPKG_DISABLE_METRICS = "1"
     & "$Vcpkg/vcpkg.exe" install "tesseract:$($Lock.vcpkg.triplet)" `
