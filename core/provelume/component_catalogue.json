@@ -108,6 +108,27 @@
       "eol": false
     },
     {
+      "id": "python.opentelemetry-api",
+      "category": "python_package",
+      "name": "OpenTelemetry API",
+      "purpose": {"en": "Logging API compatibility for FastAPI", "it": "Compatibilità dell'API di logging per FastAPI"},
+      "dependency_relation": "runtime_direct",
+      "delivery": "python_distribution",
+      "update_route": "verified_release",
+      "origin": "https://github.com/open-telemetry/opentelemetry-python",
+      "license": "Apache-2.0",
+      "notices": "Third-party distribution metadata and license",
+      "purl": "pkg:pypi/opentelemetry-api",
+      "expected_sha256": null,
+      "required": true,
+      "approved_version": null,
+      "version_constraint": "!=1.46.0",
+      "platforms": ["any"],
+      "detection": {"kind": "distribution", "value": "opentelemetry-api"},
+      "sbom_required": true,
+      "eol": false
+    },
+    {
       "id": "python.pypdf",
       "category": "python_package",
       "name": "pypdf",

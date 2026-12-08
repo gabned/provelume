@@ -22,6 +22,7 @@ from .maintenance_local_files import (
     stream_digest,
 )
 from .operations import OperationLedger
+from .paths import native_path
 from .producer_index_evidence import describe_contribution, resolve_index_contribution
 from .review_decisions import (
     assert_review_readable,
@@ -800,26 +801,27 @@ def _validate_exit_result(value, key):
 def inbox_transit_findings(store):
     findings = []
     try:
-        if (not checked_path(store, ROOT).exists()
-                and not checked_path(store, "state/inbox-transit").exists()):
+        if (not native_path(checked_path(store, ROOT)).exists()
+                and not native_path(checked_path(store, "state/inbox-transit")).exists()):
             return findings
         review = InboxTransitReview(store)
         for source_id in _Inputs(store).inventory(f"{ROOT}/policies", 128):
             review.policy(source_id)
-        admissions = checked_path(store, ADMISSIONS)
+        admissions = native_path(checked_path(store, ADMISSIONS))
         if admissions.exists():
             for count, path in enumerate(admissions.iterdir(), 1):
                 if count > 10000 or path.suffix != ".json":
                     raise ReviewUnavailable("Invalid Inbox admission inventory")
                 validate_admission(read_json(store, f"{ADMISSIONS}/{path.name}"), path.stem,
                                    review.instance_id)
-        root = checked_path(store, EXITS)
+        root = native_path(checked_path(store, EXITS))
         if root.exists():
             for count, directory in enumerate(root.iterdir(), 1):
                 if count > 10000 or re.fullmatch(r"[0-9a-f]{64}", directory.name) is None:
                     raise ReviewUnavailable("Inbox exit inventory is invalid or exceeds its bound")
                 relative = f"{EXITS}/{directory.name}"
-                for index, path in enumerate(checked_path(store, relative).iterdir()):
+                entries = native_path(checked_path(store, relative)).iterdir()
+                for index, path in enumerate(entries):
                     if index >= 2 or path.name not in {"intent.json", "result.json"}:
                         raise ReviewUnavailable("Unknown Inbox exit evidence")
                 intent = read_json(store, f"{relative}/intent.json")
