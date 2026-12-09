@@ -111,7 +111,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_concordia_git_admission.py', 3, 742),
     ('tests/test_concordia_git_s17.py', 43, 42174),
     ('tests/test_concordia_gitea_s20.py', 30, 29961),
-    ('tests/test_concordia_github_s18.py', 32, 36484),
+    ('tests/test_concordia_github_s18.py', 32, 43080),
     ('tests/test_concordia_gitlab_s19.py', 27, 33537),
     ('tests/test_concordia_google_calendar_s11.py', 22, 27880),
     ('tests/test_concordia_icalendar_s12.py', 39, 15328),
@@ -321,7 +321,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_windows_public_baselines.py', 3, 5),
     ('tests/test_windows_pytest_sharding.py', 6, 3524),
     ('tests/test_windows_shard_costs.py', 18, 20),
-    ('tests/test_windows_shard_timings.py', 2, 3693),
+    ('tests/test_windows_shard_timings.py', 3, 4458),
 )
 
 
@@ -447,6 +447,18 @@ class _ModuleTimings:
         module = self.modules[source]
         key = (report.nodeid, report.when)
         setup = module["seen"].get((report.nodeid, "setup"))
+        if (type(report).__module__ == "_pytest.subtests"
+                and type(report).__name__ in {"SubtestReport", "SubTestReport"}):
+            # The outer call duration includes its subtests. Recognize the same
+            # native reports as the unchanged CI recorder, without counting a
+            # child as a second parent phase or using failed children as costs.
+            if (report.when != "call" or setup != "passed"
+                    or (report.nodeid, "call") in module["seen"]
+                    or (report.nodeid, "teardown") in module["seen"]
+                    or report.outcome not in {"passed", "skipped"}
+                    or not math.isfinite(report.duration) or report.duration < 0):
+                module["invalid"] = True
+            return
         if (
             module["invalid"] or key in module["seen"]
             or report.when not in module["durations"]

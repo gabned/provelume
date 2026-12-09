@@ -32,14 +32,27 @@ def post(client, step, action, **fields):
 
 
 @pytest.mark.parametrize("interface", ["current", "preview"])
-def test_six_screen_http_contract_in_all_catalogs_without_replaying_effects(tmp_path, interface):
+def test_six_screen_http_contract_in_all_catalogs_without_replaying_effects(
+    tmp_path, interface, monkeypatch,
+):
     instance = ProvelumeInstance.initialise(tmp_path / "space")
     shell = ShellSettingsManager(tmp_path / "launcher.json", default_settings())
     shell.set_interface_mode(interface, expected_revision=0)
     client = TestClient(create_app(instance.root, shell_settings_file=shell.path))
     before = deepcopy(instance.store.read_config())
+    capability_checks = 0
+    manager = type(instance.ocr)
+    original_capability = manager.capability
+
+    def observe_capability(self, *args, **kwargs):
+        nonlocal capability_checks
+        capability_checks += 1
+        return original_capability(self, *args, **kwargs)
+
+    monkeypatch.setattr(manager, "capability", observe_capability)
     for language in ["en", "it", "de", "es", "fr", "pt", "ro"]:
         for step in STEPS:
+            previous_checks = capability_checks
             response = client.get("/setup", params={"step": step, "lang": language})
             assert response.status_code == 200
             assert f'lang="{language}"' in response.text
@@ -47,6 +60,7 @@ def test_six_screen_http_contract_in_all_catalogs_without_replaying_effects(tmp_
             assert 'aria-current="step"' in response.text
             assert 'setup.error.' not in response.text
             assert response.headers["cache-control"] == "no-store"
+            assert capability_checks - previous_checks == int(step == "ocr")
     assert instance.store.read_config() == before
     assert not instance.store.list_canonical("acquisitions")
     assert not (tmp_path / "setup-progress").exists()
