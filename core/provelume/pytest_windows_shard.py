@@ -109,7 +109,7 @@ _MODULE_COST_HINTS = (
     ('tests/test_concordia_cpu_topology.py', 13, 804),
     ('tests/test_concordia_folder_s21.py', 19, 10561),
     ('tests/test_concordia_git_admission.py', 3, 742),
-    ('tests/test_concordia_git_s17.py', 43, 42174),
+    ('tests/test_concordia_git_s17.py', 50, 52416),
     ('tests/test_concordia_gitea_s20.py', 30, 29961),
     ('tests/test_concordia_github_s18.py', 32, 43080),
     ('tests/test_concordia_gitlab_s19.py', 27, 33537),
