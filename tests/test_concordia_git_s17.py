@@ -141,7 +141,7 @@ def test_native_git_version_bare_objects_and_bounded_input(tmp_path):
     if sys.platform == "linux":
         expected_versions.add("2.56.1")
     elif sys.platform == "win32":
-        expected_versions.add("2.56.1.windows.1")
+        expected_versions.update({"2.56.1.windows.1", "2.56.1.windows.2"})
     assert session.probe() in expected_versions
     session.initialize_work()
     _code, oid = session.run(
@@ -383,7 +383,8 @@ def test_batch_verification_rejects_changed_payload_and_oversized_object(tmp_pat
         b"git version 2.43.0\n",
         b"git version 2.99.0\n",
         b"git version 2.56.2\n",
-        b"git version 2.56.1.windows.2\n",
+        b"git version 2.56.1.windows.3\n",
+        b"git version 2.56.1.windows.20\n",
         b"git version unknown\n",
     ],
 )
@@ -400,7 +401,12 @@ def test_unqualified_git_versions_remain_rejected_before_operations(
 @pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
 @pytest.mark.parametrize(
     ("version", "qualified_platform", "line_ending"),
-    [("2.56.1", "linux", b"\n"), ("2.56.1.windows.1", "win32", b"\r\n")],
+    [
+        ("2.56.1", "linux", b"\n"),
+        ("2.56.1.windows.1", "win32", b"\r\n"),
+        ("2.56.1.windows.2", "win32", b"\r\n"),
+        ("2.56.1.windows.2", "win32", b"\n"),
+    ],
 )
 def test_git_2_56_1_profiles_are_bound_to_their_platform(
     tmp_path, monkeypatch, platform, version, qualified_platform, line_ending
