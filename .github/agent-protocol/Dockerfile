@@ -6,7 +6,7 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0
 RUN snapshot=20260928T000000Z \
     && sources=/etc/apt/sources.list.d/ubuntu.sources \
     && sed -i.bak "s#^URIs: .*#URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot}/#" "$sources" \
-    && apt-get update --snapshot "$snapshot" \
+    && apt-get update --error-on=any --snapshot "$snapshot" \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        python3 python3-venv nodejs \
     && mv "${sources}.bak" "$sources" \
