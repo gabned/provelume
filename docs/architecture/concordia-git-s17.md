@@ -122,10 +122,17 @@ The closed candidate set is Linux Git 2.51.1 (the pinned workspace tool), Linux
 Git 2.52.0 (this development environment), Linux
 Git 2.56.0 (observed in earlier Ubuntu CI and release-source-gate jobs), Linux
 Git 2.56.1 (the security update observed in the current Ubuntu runners), and
-Git for Windows 2.56.0.windows.4 and 2.56.1.windows.1 (observed in Windows CI).
+Git for Windows 2.56.0.windows.4, 2.56.1.windows.1 and 2.56.1.windows.2 (observed in Windows CI).
 Require independent native conformance evidence for each candidate profile.
 Any other version, including another patch version, fails before transport work.
 No timing/resource/coverage limit or required test is relaxed for a version change.
+
+On main `00d3e3e`, the [first Windows group](https://github.com/gabned/provelume/actions/runs/48947457237/job/150546534691)
+and [second Windows group](https://github.com/gabned/provelume/actions/runs/48947457237/job/150546534772)
+reported Git for Windows [2.56.1.windows.2](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2).
+The version check rejected that build before transport. The new profile is
+restricted to Windows and requires its own native and installed mirror trials.
+Later Windows rebuilds still require separate admission and qualification.
 
 The installed `git-mirror-qualify` gate on S22 `eeb9e6f` used Git for Windows
 2.56.1.windows.1 and stopped at the version check with `git_version_unsupported`

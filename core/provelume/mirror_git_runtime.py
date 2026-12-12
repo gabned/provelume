@@ -229,7 +229,7 @@ class GitSession:
         require(
             version in CANDIDATE_GIT_VERSIONS
             or (sys.platform == "linux" and version == "2.56.1")
-            or (sys.platform == "win32" and version == "2.56.1.windows.1"),
+            or (sys.platform == "win32" and version in {"2.56.1.windows.1", "2.56.1.windows.2"}),
             "git_version_unsupported",
         )
         return version
