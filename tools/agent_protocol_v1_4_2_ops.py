@@ -108,7 +108,8 @@ def trusted_protocol_scope(profile: Any, expected_digest: str):
     """
     require(digest(profile) == sha(expected_digest, 64), "changed trusted Protocol scope")
     obj(profile, "schema repository base_sha policy_path paths", "Protocol scope")
-    require(profile["schema"] == "agent-protocol-scope/v1", "Protocol scope schema")
+    with_ci = profile["schema"] == "agent-protocol-scope/v2"
+    require(with_ci or profile["schema"] == "agent-protocol-scope/v1", "Protocol scope schema")
     require(profile["repository"] in PROFILES and profile["repository"] != "gabned/nexus",
             "Protocol scope repository")
     sha(profile["base_sha"])
@@ -123,13 +124,22 @@ def trusted_protocol_scope(profile: Any, expected_digest: str):
     roots = {"IMPLEMENTATION": ("tools/", "scripts/"), "TEST": ("tests/",),
              "NORMATIVE_DOC": ("docs/",)}
     names = []
+    validation_paths = []
     for row in rows:
         obj(row, "path role", "Protocol scope entry")
         name = path(row["path"])
         require(not any(char in name for char in "*?[]"), "exact Protocol scope paths required")
-        require(row["role"] in roots and name.startswith(roots[row["role"]]),
-                "Protocol scope role/path mismatch")
+        if with_ci and row["role"] == "VALIDATION_CI":
+            # Never grant a workflow directory or infer authority from a PR path.
+            require(re.fullmatch(r"\.github/workflows/ci-(check|validate|verify)\.ya?ml", name),
+                    "Protocol validation workflow name")
+            validation_paths.append(name)
+        else:
+            require(row["role"] in roots and name.startswith(roots[row["role"]]),
+                    "Protocol scope role/path mismatch")
         names.append(name)
+    if with_ci:
+        require(len(validation_paths) == 1, "one validation workflow required")
     require(names == sorted(set(names)), "sorted unique Protocol scope paths required")
     token = _PROTOCOL_SCOPE.set(deepcopy(profile))
     try:
@@ -574,6 +584,12 @@ def validate_operations(
     token = _PROTOCOL_SCOPE.set(selected) if nested else None
     try:
         validate_scope(e["scope_exception"], p, e["baseline_paths"], now)
+        profile = _PROTOCOL_SCOPE.get()
+        if profile and profile["schema"] == "agent-protocol-scope/v2":
+            workflow = next(row["path"] for row in profile["paths"]
+                            if row["role"] == "VALIDATION_CI")
+            require(workflow + "@pull_request" in e["ci"]["required_workflows"],
+                    "validation workflow must be required on pull requests")
     finally:
         if token is not None:
             _PROTOCOL_SCOPE.reset(token)
