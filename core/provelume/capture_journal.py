@@ -158,17 +158,29 @@ def _posix_inventory_handles(root: Path):
             def identity(info):
                 return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-            with os.fdopen(fd, "rb") as stream:
+            try:
                 before = os.fstat(fd)
                 if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
                     raise CaptureJournalError("invalid Capture record size or kind")
-                data = stream.read(before.st_size + 1)
+                # Every inventory rereads every record. Read the already pinned
+                # descriptor directly, without buffered stream setup per leaf.
+                data = os.read(fd, before.st_size + 1)
+                if 0 < len(data) < before.st_size:
+                    partial = bytearray(data)
+                    while len(partial) < before.st_size:
+                        chunk = os.read(fd, before.st_size + 1 - len(partial))
+                        if not chunk:
+                            break
+                        partial.extend(chunk)
+                    data = bytes(partial)
                 after = os.fstat(fd)
                 current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                 if (len(data) != before.st_size or identity(before) != identity(after)
                         or identity(before) != identity(current)):
                     raise CaptureJournalError("Capture record changed")
                 return data
+            finally:
+                os.close(fd)
 
         yield root_fd, pin_device, read_record
         for parent, name, device, inode in bindings:
