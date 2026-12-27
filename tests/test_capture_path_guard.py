@@ -132,3 +132,71 @@ def test_repeated_capture_guard_does_not_leak_descriptors(tmp_path):
     for index in range(100):
         capture_journal._safe(tmp_path / "missing" / str(index))
     assert len(list(descriptors.iterdir())) == before
+
+
+def test_acquisition_reference_is_fresh_and_uses_one_guard(tmp_path, monkeypatch):
+    from provelume.capture_adapter import CaptureAdapter
+    from provelume.storage import InstanceStore
+
+    adapter = CaptureAdapter(InstanceStore.initialise(tmp_path / "i"), authorize=lambda *a: None)
+    relative = "state/acquisition-reference.json"
+    path = adapter.store.paths.root / relative
+    assert adapter._record(relative) is None
+    original = capture_journal.kernel_no_links
+    visits = []
+
+    def observe(candidate):
+        if candidate == path:
+            visits.append(candidate)
+        return original(candidate)
+
+    monkeypatch.setattr(capture_journal, "kernel_no_links", observe)
+    for i in range(2):
+        path.write_text(f'{{"value":{i}}}')
+        assert adapter._record(relative) == {"value": i}
+        assert len(visits) == i + 1
+    path.write_text('{"value":1,"value":2}')
+    with pytest.raises(CaptureJournalError):
+        adapter._record(relative)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX acquisition references")
+@pytest.mark.parametrize("event", ["before_open", "vanish", "after_read", "leaf", "parent", "size"])
+def test_acquisition_reference_rejects_unsafe_records(tmp_path, monkeypatch, event):
+    path = tmp_path / "records" / "record.json"
+    path.parent.mkdir()
+    path.write_bytes(b"{}")
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"{}")
+    real_open, real_read = os.open, os.read
+    reads = []
+
+    def opening(name, *args, **kwargs):
+        if name == path:
+            if event == "before_open":
+                replacement.replace(path)
+            if event == "vanish":
+                path.unlink()
+        return real_open(name, *args, **kwargs)
+
+    def reading(fd, amount):
+        reads.append(amount)
+        data = real_read(fd, amount)
+        if event == "after_read":
+            replacement.replace(path)
+        return data
+
+    if event == "leaf":
+        path.unlink()
+        path.symlink_to(replacement)
+    if event == "parent":
+        moved = tmp_path / "moved"
+        path.parent.rename(moved)
+        path.parent.symlink_to(moved, target_is_directory=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", opening)
+        patch.setattr(os, "read", reading)
+        expected = FileNotFoundError if event == "vanish" else CaptureJournalError
+        with pytest.raises(expected):
+            capture_journal._read_reference(path, 1 if event == "size" else 2)
+    assert reads == ([3] if event == "after_read" else [])

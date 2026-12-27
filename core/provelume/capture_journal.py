@@ -80,7 +80,12 @@ def _safe(path: Path) -> None:
 
 def _read(path: Path, limit: int = MAX_RECORD_BYTES) -> bytes:
     _safe(path)
-    before = path.lstat()
+    return _read_observed(path, limit, path.lstat())
+
+
+def _read_observed(path: Path, limit: int, before: os.stat_result) -> bytes:
+    if getattr(before, "st_file_attributes", 0) & 1024:
+        raise CaptureJournalError("unsafe Capture path")
     if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
         raise CaptureJournalError("invalid Capture record size or kind")
 
@@ -121,6 +126,55 @@ def _read_pinned_windows_record(path: Path, limit: int) -> bytes:
         return data
 
 
+def _read_reference(path: Path, limit: int) -> bytes | None:
+    """Only initial absence is optional. Losing an observed record is an error."""
+    _safe(path)
+    try:
+        expected = path.lstat()
+    except FileNotFoundError:
+        return None
+    if os.name != "posix":
+        # Reuse this fresh observation instead of exists() and a second walk.
+        # The descriptor and final name must still match the observed record.
+        return _read_observed(path, limit, expected)
+    if not stat.S_ISREG(expected.st_mode) or expected.st_size > limit:
+        raise CaptureJournalError("invalid Capture record size or kind")
+    return _read_posix_record(path, limit, expected=expected)
+
+
+def _read_posix_record(name, limit, *, parent=None, expected=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                 dir_fd=parent)
+
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise CaptureJournalError("invalid Capture record size or kind")
+        if expected is not None and identity(before) != identity(expected):
+            raise CaptureJournalError("Capture record changed")
+        # No buffered stream setup or retained validation across records.
+        data = os.read(fd, before.st_size + 1)
+        if 0 < len(data) < before.st_size:
+            partial = bytearray(data)
+            while len(partial) < before.st_size:
+                chunk = os.read(fd, before.st_size + 1 - len(partial))
+                if not chunk:
+                    break
+                partial.extend(chunk)
+            data = bytes(partial)
+        after = os.fstat(fd)
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if (len(data) != before.st_size or identity(before) != identity(after)
+                or identity(before) != identity(current)):
+            raise CaptureJournalError("Capture record changed")
+        return data
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def _posix_inventory_handles(root: Path):
     # Descriptor-relative traversal refuses links at every component. POSIX open
@@ -151,36 +205,7 @@ def _posix_inventory_handles(root: Path):
         def read_record(path, limit):
             if path.parent.parent != root or path.parent.name not in devices:
                 raise CaptureJournalError("invalid Capture record path")
-            parent = devices[path.parent.name]
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                         dir_fd=parent)
-
-            def identity(info):
-                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-            try:
-                before = os.fstat(fd)
-                if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
-                    raise CaptureJournalError("invalid Capture record size or kind")
-                # Every inventory rereads every record. Read the already pinned
-                # descriptor directly, without buffered stream setup per leaf.
-                data = os.read(fd, before.st_size + 1)
-                if 0 < len(data) < before.st_size:
-                    partial = bytearray(data)
-                    while len(partial) < before.st_size:
-                        chunk = os.read(fd, before.st_size + 1 - len(partial))
-                        if not chunk:
-                            break
-                        partial.extend(chunk)
-                    data = bytes(partial)
-                after = os.fstat(fd)
-                current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-                if (len(data) != before.st_size or identity(before) != identity(after)
-                        or identity(before) != identity(current)):
-                    raise CaptureJournalError("Capture record changed")
-                return data
-            finally:
-                os.close(fd)
+            return _read_posix_record(path.name, limit, parent=devices[path.parent.name])
 
         yield root_fd, pin_device, read_record
         for parent, name, device, inode in bindings:

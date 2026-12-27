@@ -21,7 +21,15 @@ from .atomic_commit import (
     recover_atomic_transactions,
 )
 from .capacity_admission import CapacityAdmission
-from .capture_journal import MAX_RECORDS, CaptureJournal, CaptureJournalError, _read, _safe, _unique
+from .capture_journal import (
+    MAX_RECORDS,
+    CaptureJournal,
+    CaptureJournalError,
+    _read,
+    _read_reference,
+    _safe,
+    _unique,
+)
 from .capture_payloads import extract_capture_payload, validate_capture_payload
 from .capture_requests import capture_scope_key
 from .domain import Acquisition, Document, DocumentVersion, Original, Source
@@ -89,12 +97,8 @@ class CaptureAdapter:
 
     def _record(self, relative):
         path = self.store.paths.root / relative
-        _safe(path)
-        value = (
-            json.loads(_read(path, 8 * 1024 * 1024), object_pairs_hook=_unique)
-            if path.exists()
-            else None
-        )
+        data = _read_reference(path, 8 * 1024 * 1024)
+        value = json.loads(data, object_pairs_hook=_unique) if data is not None else None
         if value is not None and not isinstance(value, dict):
             raise CaptureJournalError("Invalid Capture referenced record")
         return value
