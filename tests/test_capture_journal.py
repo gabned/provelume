@@ -537,3 +537,42 @@ def test_duplicate_fields_and_byte_capacity_fail_closed(journal, monkeypatch):
     with pytest.raises(CaptureJournalError, match="byte budget"):
         submit(journal, value={**metadata(), "client_submission_id": str(uuid4())})
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("failure", [None, "write", "flush"])
+def test_submission_serial_io_finishes_before_acknowledgement(journal, monkeypatch, failure):
+    events = []
+    write = atomic_commit._write_journal_payload
+    sync = atomic_commit._fsync_directory
+
+    def observe_write(path, data):
+        events.append("write")
+        if failure == "write":
+            raise OSError("synthetic write failure")
+        write(path, data)
+
+    def observe_sync(path):
+        if path.name == DEVICE:
+            events.append("flush")
+            if failure == "flush" and events.count("flush") == 1:
+                raise OSError("synthetic directory failure")
+        sync(path)
+
+    def unexpected_pool(**kwargs):
+        pytest.fail("one immutable submission has no parallel I/O")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_commit, "ThreadPoolExecutor", unexpected_pool)
+        patch.setattr(atomic_commit, "_write_journal_payload", observe_write)
+        patch.setattr(atomic_commit, "_fsync_directory", observe_sync)
+        if failure:
+            with pytest.raises(atomic_commit.AtomicCommitError):
+                submit(journal)
+            assert events[:1] == ["write"]
+            assert ("flush" in events) == (failure == "flush")
+            assert journal.lookup(DEVICE, CLIENT, authorize=allow) is None
+        else:
+            receipt = submit(journal)
+            assert events == ["write", "flush"]
+            assert journal.lookup(DEVICE, CLIENT, authorize=allow) == receipt
+    assert submit(journal)["status"] == "committed"
