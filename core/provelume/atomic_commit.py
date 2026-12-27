@@ -448,12 +448,12 @@ class AtomicInstanceCommit:
             # on failure, before a prepared manifest can authorize publication.
             for directory in sorted({path.parent for path, _data in payloads}, key=str):
                 directory.mkdir(mode=0o700, exist_ok=True)
-            # A Capture submission has one immutable candidate. Its write and
-            # later directory flush are ordered, with no work to overlap.
-            if self.profile.kind == "capture.submission" and len(payloads) == 1:
-                _write_journal_payload(*payloads[0])
-            else:
-                with self._prepare_pool_scope() as writers:
+            with self._prepare_pool_scope() as writers:
+                # The pool starts threads lazily. Keep its ownership and drain
+                # boundaries even when the sole Capture write runs inline.
+                if self.profile.kind == "capture.submission" and len(payloads) == 1:
+                    _write_journal_payload(*payloads[0])
+                else:
                     pending = [writers.submit(_write_journal_payload, path, data)
                                for path, data in payloads]
                     for write in pending:
@@ -638,9 +638,8 @@ class AtomicInstanceCommit:
         # flushing it separately for each entry only repeats the same I/O.
         # Every future still completes before the committed marker, and the
         # enclosing pool joins on failure before rollback can restore preimages.
-        if flushers is None and self.profile.kind == "capture.submission":
-            for directory in sorted(directories, key=str):
-                _fsync_directory(directory)
+        if self.profile.kind == "capture.submission" and len(directories) == 1:
+            _fsync_directory(next(iter(directories)))
             return
         pending = [flushers.submit(_fsync_directory, directory)
                    for directory in sorted(directories, key=str)]

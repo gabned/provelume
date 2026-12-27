@@ -558,11 +558,11 @@ def test_submission_serial_io_finishes_before_acknowledgement(journal, monkeypat
                 raise OSError("synthetic directory failure")
         sync(path)
 
-    def unexpected_pool(**kwargs):
+    def unexpected_task(*args, **kwargs):
         pytest.fail("one immutable submission has no parallel I/O")
 
     with monkeypatch.context() as patch:
-        patch.setattr(atomic_commit, "ThreadPoolExecutor", unexpected_pool)
+        patch.setattr(atomic_commit.ThreadPoolExecutor, "submit", unexpected_task)
         patch.setattr(atomic_commit, "_write_journal_payload", observe_write)
         patch.setattr(atomic_commit, "_fsync_directory", observe_sync)
         if failure:
