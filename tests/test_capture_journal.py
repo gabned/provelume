@@ -537,3 +537,87 @@ def test_duplicate_fields_and_byte_capacity_fail_closed(journal, monkeypatch):
     with pytest.raises(CaptureJournalError, match="byte budget"):
         submit(journal, value={**metadata(), "client_submission_id": str(uuid4())})
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("failure", [None, "write", "flush"])
+def test_submission_serial_io_finishes_before_acknowledgement(journal, monkeypatch, failure):
+    events = []
+    write = atomic_commit._write_journal_payload
+    sync = atomic_commit._fsync_directory
+
+    def observe_write(path, data):
+        events.append("write")
+        if failure == "write":
+            raise OSError("synthetic write failure")
+        write(path, data)
+
+    def observe_sync(path):
+        if path.name == DEVICE:
+            events.append("flush")
+            if failure == "flush" and events.count("flush") == 1:
+                raise OSError("synthetic directory failure")
+        sync(path)
+
+    def unexpected_task(*args, **kwargs):
+        pytest.fail("one immutable submission has no parallel I/O")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_commit.ThreadPoolExecutor, "submit", unexpected_task)
+        patch.setattr(atomic_commit, "_write_journal_payload", observe_write)
+        patch.setattr(atomic_commit, "_fsync_directory", observe_sync)
+        if failure:
+            with pytest.raises(atomic_commit.AtomicCommitError):
+                submit(journal)
+            assert events[:1] == ["write"]
+            assert ("flush" in events) == (failure == "flush")
+            assert journal.lookup(DEVICE, CLIENT, authorize=allow) is None
+        else:
+            receipt = submit(journal)
+            assert events == ["write", "flush"]
+            assert journal.lookup(DEVICE, CLIENT, authorize=allow) == receipt
+    assert submit(journal)["status"] == "committed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor-relative inventory")
+@pytest.mark.parametrize("event", ["exact", "short", "early_eof", "grow", "replace", "error"])
+def test_inventory_direct_read_is_bounded_and_pinned(tmp_path, monkeypatch, event):
+    root = tmp_path / "capture"
+    device = root / DEVICE
+    device.mkdir(parents=True)
+    path = device / "receipt.json"
+    payload = b"synthetic record"
+    path.write_bytes(payload)
+    read = os.read
+    requests = []
+
+    def observe(fd, size):
+        requests.append((fd, size))
+        if event == "error":
+            raise OSError("synthetic read failure")
+        if event == "early_eof":
+            return b""
+        data = read(fd, min(size, 3) if event == "short" else size)
+        if event == "grow":
+            path.write_bytes(payload + b"!")
+        if event == "replace":
+            replacement = device / "new.json"
+            replacement.write_bytes(payload)
+            replacement.replace(path)
+        return data
+
+    with module._inventory_handles(root) as (_, pin_device, read_record):
+        pin_device(device)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "read", observe)
+            if event in {"exact", "short"}:
+                assert read_record(path, len(payload)) == payload
+            else:
+                with pytest.raises((CaptureJournalError, OSError)):
+                    read_record(path, len(payload))
+        assert requests and requests[0][1] == len(payload) + 1
+        if event == "exact":
+            assert len(requests) == 1
+        if event == "short":
+            assert [size for _, size in requests] == [17, 14, 11, 8, 5, 2]
+        with pytest.raises(OSError):
+            os.fstat(requests[0][0])
