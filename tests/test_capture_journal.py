@@ -576,3 +576,48 @@ def test_submission_serial_io_finishes_before_acknowledgement(journal, monkeypat
             assert events == ["write", "flush"]
             assert journal.lookup(DEVICE, CLIENT, authorize=allow) == receipt
     assert submit(journal)["status"] == "committed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor-relative inventory")
+@pytest.mark.parametrize("event", ["exact", "short", "early_eof", "grow", "replace", "error"])
+def test_inventory_direct_read_is_bounded_and_pinned(tmp_path, monkeypatch, event):
+    root = tmp_path / "capture"
+    device = root / DEVICE
+    device.mkdir(parents=True)
+    path = device / "receipt.json"
+    payload = b"synthetic record"
+    path.write_bytes(payload)
+    read = os.read
+    requests = []
+
+    def observe(fd, size):
+        requests.append((fd, size))
+        if event == "error":
+            raise OSError("synthetic read failure")
+        if event == "early_eof":
+            return b""
+        data = read(fd, min(size, 3) if event == "short" else size)
+        if event == "grow":
+            path.write_bytes(payload + b"!")
+        if event == "replace":
+            replacement = device / "new.json"
+            replacement.write_bytes(payload)
+            replacement.replace(path)
+        return data
+
+    with module._inventory_handles(root) as (_, pin_device, read_record):
+        pin_device(device)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "read", observe)
+            if event in {"exact", "short"}:
+                assert read_record(path, len(payload)) == payload
+            else:
+                with pytest.raises((CaptureJournalError, OSError)):
+                    read_record(path, len(payload))
+        assert requests and requests[0][1] == len(payload) + 1
+        if event == "exact":
+            assert len(requests) == 1
+        if event == "short":
+            assert [size for _, size in requests] == [17, 14, 11, 8, 5, 2]
+        with pytest.raises(OSError):
+            os.fstat(requests[0][0])
