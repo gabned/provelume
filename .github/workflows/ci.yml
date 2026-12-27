@@ -306,7 +306,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Include dependency setup and the expanded complete native suite. Product
     # responsiveness/resource gates retain their own independently checked limits.
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -350,7 +350,8 @@ jobs:
         )
       }}
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Include evidence upload before the same-attempt Windows check.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -390,13 +391,39 @@ jobs:
               raise SystemExit("Windows JavaScript contract failed before shard execution")
 
       - name: Execute two of four Windows shards within the unchanged deadline
-        run: >-
-          python tools/agent_protocol_work_check.py windows-group
-          --root "${{ github.workspace }}"
-          --output "${{ runner.temp }}/windows-core-${{ matrix.group }}"
-          --group ${{ matrix.group }} --commit "${{ github.sha }}"
-          --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}"
-          --event "${{ github.event_name }}"
+        shell: pwsh
+        run: |
+          # Avoid a second process per synthetic Git call. Use only the same
+          # Git for Windows installation and keep this PATH local to this step.
+          $PSNativeCommandUseErrorActionPreference = $true
+          $launcher = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+          $execPath = git --exec-path
+          $bin = (Resolve-Path -LiteralPath (Join-Path (Split-Path (Split-Path $execPath)) 'bin')).Path
+          $native = Join-Path $bin 'git.exe'
+          $install = Split-Path (Split-Path $launcher)
+          if ((Split-Path (Split-Path $bin)) -ne $install -or !(Test-Path -LiteralPath $native)) {
+            throw 'Cannot identify the matching Git for Windows executable'
+          }
+          $version = git --version
+          $config = (git config --list --show-origin) -join "`n"
+          $commit = git rev-parse HEAD
+          $env:PATH = "$bin;$env:PATH"
+          if ((Get-Command git.exe -CommandType Application | Select-Object -First 1).Source -ne $native -or
+              (git --version) -ne $version -or (git --exec-path) -ne $execPath -or
+              (git rev-parse HEAD) -ne $commit -or
+              ((git config --list --show-origin) -join "`n") -cne $config) {
+            throw 'Git for Windows identity or configuration changed'
+          }
+          if ((python -c "import shutil; print(shutil.which('git.exe'))") -ne $native) {
+            throw 'Unexpected Python Git resolution'
+          }
+          Write-Host "Using $version from $native"
+          python tools/agent_protocol_work_check.py windows-group `
+            --root "${{ github.workspace }}" `
+            --output "${{ runner.temp }}/windows-core-${{ matrix.group }}" `
+            --group ${{ matrix.group }} --commit "${{ github.sha }}" `
+            --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" `
+            --event "${{ github.event_name }}"
       - name: Retain exact-source Windows execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
