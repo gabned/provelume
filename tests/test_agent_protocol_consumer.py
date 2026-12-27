@@ -2199,3 +2199,57 @@ def test_public_base_preflight_refuses_receipt_parent_symlink(legacy_base_case, 
     assert "Receipt destination must not traverse links" in result.stderr
     assert not output.exists()
     assert case["git"]("status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_consumer_validation_workflow_needs_exact_accepted_policy():
+    from test_agent_protocol_v1_4_2_ops import BASE, REPO, execution147, operations
+
+    value = operations()
+    name = ".github/workflows/ci-check.yml"
+    value["baseline_paths"] = value["pr"]["changed_paths"] = [name]
+    value["pr"]["file_patches"] = {name: "+synthetic check\n"}
+    profile = {"schema": "agent-protocol-scope/v2", "repository": REPO, "base_sha": BASE,
+               "policy_path": ".github/agent-protocol/consumer-scope.json",
+               "paths": [{"path": name, "role": "VALIDATION_CI"}]}
+    policy = {"schema": "agent-repository-policy/v1", "repository": REPO,
+              "required_workflows": [name + "@pull_request"],
+              "post_merge_required_workflows": value["post_merge_ci"]["required_workflows"],
+              "review_requirement": "NONE"}
+    validator = execution147()
+
+    def qualify():
+        return validator.validate_qualification(
+            value, policy, validator.digest(policy), scope_profile=profile,
+            expected_scope_digest=validator.digest(profile))
+
+    with pytest.raises(ValueError):
+        qualify()
+    value["ci"]["required_workflows"] = policy["required_workflows"].copy()
+    value["ci"]["runs"][0]["workflow"] = name
+    assert qualify()["result"] == "PASS"
+    with pytest.raises(ValueError, match="non-Protocol"):
+        validator.validate_qualification(value, policy, validator.digest(policy))
+    with pytest.raises(ValueError, match="role/path mismatch"):
+        profile["schema"] = "agent-protocol-scope/v1"
+        qualify()
+    profile["schema"] = "agent-protocol-scope/v2"
+    value["ci"]["runs"][0]["event"] = "push"
+    value["ci"]["required_workflows"] = policy["required_workflows"] = [name + "@push"]
+    with pytest.raises(ValueError, match="required on pull requests"):
+        qualify()
+
+
+@pytest.mark.parametrize("names", [
+    ["deploy.yml"], ["ci-deploy.yml"], ["ci-*.yml"], ["../ci-check.yml"],
+    ["sub/ci-check.yml"], ["ci-check.yml", "ci-verify.yml"], [],
+])
+def test_validation_scope_rejects_noncanonical_workflows(names):
+    from test_agent_protocol_v1_4_2_ops import BASE, REPO, ops
+
+    profile = {"schema": "agent-protocol-scope/v2", "repository": REPO, "base_sha": BASE,
+               "policy_path": ".github/agent-protocol/consumer-scope.json",
+               "paths": [{"path": ".github/workflows/" + name, "role": "VALIDATION_CI"}
+                         for name in names]
+                        + [{"path": "tools/sample.py", "role": "IMPLEMENTATION"}]}
+    with pytest.raises(ValueError), ops.trusted_protocol_scope(profile, ops.digest(profile)):
+        pytest.fail("invalid validation scope was admitted")
