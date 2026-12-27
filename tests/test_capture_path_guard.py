@@ -134,7 +134,6 @@ def test_repeated_capture_guard_does_not_leak_descriptors(tmp_path):
     assert len(list(descriptors.iterdir())) == before
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX acquisition references")
 def test_acquisition_reference_is_fresh_and_uses_one_guard(tmp_path, monkeypatch):
     from provelume.capture_adapter import CaptureAdapter
     from provelume.storage import InstanceStore

@@ -80,7 +80,12 @@ def _safe(path: Path) -> None:
 
 def _read(path: Path, limit: int = MAX_RECORD_BYTES) -> bytes:
     _safe(path)
-    before = path.lstat()
+    return _read_observed(path, limit, path.lstat())
+
+
+def _read_observed(path: Path, limit: int, before: os.stat_result) -> bytes:
+    if getattr(before, "st_file_attributes", 0) & 1024:
+        raise CaptureJournalError("unsafe Capture path")
     if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
         raise CaptureJournalError("invalid Capture record size or kind")
 
@@ -124,12 +129,14 @@ def _read_pinned_windows_record(path: Path, limit: int) -> bytes:
 def _read_reference(path: Path, limit: int) -> bytes | None:
     """Only initial absence is optional. Losing an observed record is an error."""
     _safe(path)
-    if os.name != "posix":
-        return _read(path, limit) if path.exists() else None
     try:
         expected = path.lstat()
     except FileNotFoundError:
         return None
+    if os.name != "posix":
+        # Reuse this fresh observation instead of exists() and a second walk.
+        # The descriptor and final name must still match the observed record.
+        return _read_observed(path, limit, expected)
     if not stat.S_ISREG(expected.st_mode) or expected.st_size > limit:
         raise CaptureJournalError("invalid Capture record size or kind")
     return _read_posix_record(path, limit, expected=expected)
