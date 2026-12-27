@@ -641,6 +641,12 @@ class AtomicInstanceCommit:
         if self.profile.kind == "capture.submission" and len(directories) == 1:
             _fsync_directory(next(iter(directories)))
             return
+        if os.name == "nt" and self.profile.kind == "capture.acquire":
+            # Directory sync returns immediately on Windows. Preserve every
+            # call and its failure boundary without scheduling empty tasks.
+            for directory in sorted(directories, key=str):
+                _fsync_directory(directory)
+            return
         pending = [flushers.submit(_fsync_directory, directory)
                    for directory in sorted(directories, key=str)]
         for flush in pending:
