@@ -1778,6 +1778,10 @@ published history and patch-release policy remain unchanged.
 **Outcome:** make documents and objects coherently navigable, measurable and diagnosable before
 introducing embeddings.
 
+**Daily-use priority.** The [Second Brain plan](#itinerarium-as-a-personal-second-brain) below
+maps the browser, cards and visual notes to sixteen slices, with the first end-to-end usability
+review after S07 and follow-through in each forecast through 1.0.
+
 **Includes:** a mature Knowledge Browser/Viewer over the existing filesystem library and
 structured objects; Area/Subarea/Project/Collection and Source/tag/type trees with breadcrumbs;
 per-folder outlines and ordered/pinned sections; recent and saved views; safe
@@ -1821,6 +1825,92 @@ reconcilable without duplicate Documents or lost source bytes.
 **Suggested slices:** build deterministic navigation and health, then local statistics/capacity,
 before the generic legacy-import profile; qualify import through synthetic folder/sidecar/link
 fixtures in a separate final slice.
+
+#### Itinerarium as a personal Second Brain
+
+**Forecast, 2026-12-27.** The first daily-use test is whether someone can find an item, see why
+a fact is recorded, open its source and add a note without help. Use the existing Knowledge
+Browser and Cura services. No separate notebook, plug-in, query language, manual folder scheme,
+AI service or cloud account is required. The plan below expands the existing slices and exit
+criteria. It does not activate a release, allocate an owner or change Concordia.
+
+For example, a search for a household appliance should bring up one card with a receipt, an
+email and a row from a maintenance sheet. A user can add a repair note and follow the link back
+from the receipt. When a later sheet contradicts the purchase date, show both dated sources and
+let the user resolve the discrepancy. A note, a proposed value and a verified source must remain
+distinguishable.
+
+**Storage and interface boundaries.** Reuse the 0.11 capture and review paths, 0.14 identities,
+revision checks and evidence links, and the 0.10 representation anchors. Use imported messages
+and file snapshots even when the provider is offline. Show revision, acquisition time and
+freshness separately. Reading a snapshot neither edits a live spreadsheet nor evaluates a formula.
+A missing provider, unsupported cell or unavailable Original must have a visible explanation.
+
+Save authored notes as versioned inputs through the application service. Keep structured facts,
+typed links and their history in canonical knowledge. Treat generated Markdown, backlinks,
+search indexes and graph layouts as rebuildable views. Rebuilding must preserve notes, references,
+preferences and saved view definitions. If a new persisted field is needed, specify its owner,
+schema compatibility, export, backup, migration and recovery before accepting writes. A stale
+editor offers recovery or comparison and never overwrites a newer revision.
+
+#### Ordered work and dependencies
+
+The order below is the delivery sequence. Dependencies identify the capabilities each slice
+consumes. S01–S07 form the first testable journey. All sixteen blocks remain in the forecast.
+Screen names in `SURFACE_URLS` identify planned user interfaces where no stable route exists.
+Effort is relative (M or L, medium confidence), including negative tests and documentation.
+Reassess editor and property storage at S01 before committing a migration.
+
+| Slice | Depends on | SURFACE_URLS | User outcome and acceptance evidence | Effort |
+| --- | --- | --- | --- | --- |
+| `0.16/S01` Navigation | Cura, Entitas | `/`, Knowledge Browser, Settings | Map Home, Search, Explore, Add, Timeline and Review to existing services. Keep connectors and diagnostics reachable in Settings. Specify focus, history, access rules, portable identifiers and a storage budget for mounted sources. | M |
+| `0.16/S02` Personal Home | S01 | `/`, Home preferences | Offer editable area shortcuts, pins, recent items and searches, open items and review counts. Show a useful empty state. Reorder, hide and restore sections. Recheck access before displaying titles or counts. | M |
+| `0.16/S03` Explore | S01–S02 | `/browse`, `/documents/{document_id}` | Traverse both hierarchy and source trees, including folder outlines, tags and types. Preserve breadcrumbs and scroll position across rendered, raw and Original views. Keep one identity when an item appears in several collections. | M |
+| `0.16/S04` Cards | S03, Entitas | Explore > Card, Document > Evidence | Open people, assets, topics and cases by name or alias. Group facts, attachments, open items, notes and history. Show unknowns explicitly. Edit a fact with its evidence and recover the previous revision. | L |
+| `0.16/S05` Visual notes | S04, Capture | `/capture/`, Card > Notes | Write formatted text, lists and links without Markdown syntax. Save without choosing a category, reopen offline, recover an interrupted draft and test conflicting edits. Sanitize pasted content and preserve the original input. | L |
+| `0.16/S06` Connections | S04–S05 | Card > Related, Document > References | Create and remove typed links with review. Traverse backlinks and open exact evidence in both directions. Explain related results, retain history and handle broken or restricted references without disclosing their targets. | M |
+| `0.16/S07` Unified search | S03–S06 | `/search`, Search > Results | Find cards, notes, relations, messages and documents in one full-text search. Show match reason, source and date. Preserve filters on return, offer recovery from zero matches and document deterministic ranking. | L |
+| `0.16/S08` Tables and properties | S04, S07 | Explore > Table, Saved views | Choose typed properties, columns, filters and sort order visually. Distinguish missing, zero and conflicting values. Reopen a saved view after rebuilding and link a cell to its source. | L |
+| `0.16/S09` Timeline | S04, S06, S08 | Timeline, Home > Upcoming | Separate event, due, acquisition and edit dates. Show open cases and deadlines with timezone and source. Handle undated and cancelled events without creating reminders or writing to a provider. | M |
+| `0.16/S10` Templates | S04–S05, S08–S09 | Add > Card, Manage templates | Offer optional starter layouts for people, assets, contracts and cases. Preview and customize fields. Changing a template preserves old values and never invents facts or forces a taxonomy. | M |
+| `0.16/S11` Review | S06–S10 | Needs attention, Card > History | Explain missing, stale, contradictory, superseded and orphaned items with rule and evidence. Compare versions, defer or resolve explicitly. Preserve both sources and audit the decision. | L |
+| `0.16/S12` Media | S03, S06, S09 | Gallery, Viewer, Map | Exercise contact sheets, synchronized media, precise page, time, region and sheet anchors, and location controls. Provide a list alternative and verify restricted exports. | L |
+| `0.16/S13` Optional graph | S06–S07, S11 | Explore > Relations | Display a bounded neighborhood with relationship labels and reasons. A keyboard-accessible list reaches the same items. Private edges, labels and counts stay hidden. | M |
+| `0.16/S14` Statistics | S07, S11–S13 | Management > Statistics & Capacity | Reconcile incremental counts, byte totals, coverage, throughput and forecasts with a full rebuild. Distinguish canonical storage, derived data and replicas. No telemetry or automatic cleanup. | M |
+| `0.16/S15` Legacy import | S06, S10–S11, S14 | Import > Preview, Import > Reconciliation | Preview folder mappings, sidecars and ambiguous links. Stage copies in resumable batches. Interrupt, resume and replay the same import. Reconcile hashes, counts and unresolved items with zero source deletions. | L |
+| `0.16/S16` Integrated qualification | S01–S15 | Import report, Home, Search, Card, Viewer, Review | Independently qualify the importer on fresh synthetic trees, then repeat the complete journey on desktop and mobile web. Restore and rebuild offline, compare evidence, permissions and saved state, and publish limitations before release preparation. | L |
+
+#### Intermediate usability checks
+
+Use a reproducible synthetic archive with a receipt PDF, an email with an attachment, two sheet
+revisions, an alias, an undated note, a restricted item and a broken link. Record fixture size,
+build, device, viewport, input method, language and cold or warm state. Run with AI off and
+external services disconnected. Keep the existing release quality and accessibility checks.
+
+| Checkpoint | Demonstration | Decision before proceeding |
+| --- | --- | --- |
+| After S03 | Start empty, add a sample, pin it, navigate by area and return. Repeat using only the keyboard and a narrow viewport. | Correct unreachable controls, lost focus, leaked metadata or dependence on setup jargon before adding cards. |
+| **After S07** | Have a first-time user find the appliance, open its purchase evidence, add a note and return through a backlink. Repeat from Home after restart. | Review the four targets below before S08. Record misses, correct the affected journey and retest. This is a usability review of the build, with no tag or separate release. |
+| After S11 | Compare two dated values, defer one conflict, resolve another, customize a template and reopen the saved table and timeline. | Verify provenance and historical values after export and restore. Block silent overwrites, misleading freshness or data loss. |
+| After S15 | Replay an interrupted import with a duplicate attachment and a missing sidecar. Rebuild indexes and compare counts, access, links and original bytes. | Reconcile every discrepancy before independent S16 qualification. Retain the untouched source tree for comparison. |
+| S16 exit | Run all journeys with desktop pointer and keyboard, mobile web and EN/IT reference semantics. Include denial, interruption, restore and low-resource paths. | Report automatic and human outcomes separately. Unobserved human tasks remain unverified. Apply all existing release gates. |
+
+Measure from an already open, authorized Home on the same fixture. Count a click, tap or
+keyboard activation equally. Do not remove authentication, permission or safety prompts to meet
+a target. Record protected or unavailable cases separately.
+
+- **One activation** from Home opens a pinned card.
+- **Within 10 seconds** from the search task prompt, including typing, the user finds and shows
+  the requested value on the correct record.
+- **Within 15 seconds** from Home, the user creates a supplied short note and sees confirmation
+  of durable local save. Reopening verifies the text.
+- **One activation** from a cited fact opens the exact permitted source version at the supported
+  anchor. An unavailable anchor must be reported and must not silently open the latest version.
+
+Record per-task elapsed time, actions, assistance and failures locally with synthetic identifiers.
+Report first attempts separately from repeats. Automated timings cannot establish human ease of
+use. At S01 and S16 assess mounted-source latency, memory, disk growth and recovery on loss of
+the mount. Container and NAS support claims remain subject to Domus qualification.
 
 ### 0.17.0 — Knowledge API v1, Read-only MCP and Client Connections
 
@@ -1877,6 +1967,15 @@ search/context/citation MCP second; then qualify remote authentication, mobile/n
 private transport; add the separately permissioned classification proposal/confirm profile only
 after the default read-only conformance path passes.
 
+**Second Brain access.** `SURFACE_URLS: Mobile web > Home, Search, Card, Evidence, Add | Settings > Connections`
+
+Open a stable card link from the installable web client, follow a citation and submit a photo,
+file or shared link through the authorized capture profile where the platform supports it.
+Offer manual selection when sharing is unavailable. Test the same scoped search and evidence
+lookup from two clients, including an optional ChatGPT connection when qualified. Revoke the
+profile and retry a saved link. Deny stale access without disclosing paths or titles. Capture
+permission is independent of read-only MCP. Native distribution stays in its later forecast.
+
 ### 0.18.0 — Semantic, Hybrid and Grounded RAG Retrieval
 
 **Depends on:** `0.10.0` representation anchors, the `0.12.0` gateway, `0.13.0` receipts and the
@@ -1910,6 +2009,16 @@ replacement tests preserve canonical objects, privacy routing and deterministic 
 citations resolve after incremental updates; removed or unauthorized content disappears before
 the next query; and synthetic RAG evaluation detects unsupported citations, prompt-injection scope
 expansion and cross-scope leakage.
+
+**Second Brain assistance.** `SURFACE_URLS: Search > Answer with sources | Timeline | Needs attention`
+
+Build a sourced chronology, identify missing evidence and suggest related records or card
+updates. For a cost question, distinguish dates, currencies and duplicate receipts, show the
+supporting rows and disclose gaps rather than inventing a total. A new source can produce a
+removable suggestion through the existing review path only. Show the prior value, proposed
+change, source version and conflicts. Require separate authorization, revision checks and
+confirmation to save. Rejecting a suggestion leaves the card unchanged. Test absent evidence,
+provider outage and deterministic fallback with AI off.
 
 ### 0.19.0 — Self-hosted, Synology and QNAP Operations
 
@@ -1968,6 +2077,14 @@ within their documented boundaries.
 always-on scheduler; Synology/DSM profile; QNAP QTS/QuTS hero profile; encrypted local/rsync backup,
 restore drill and container-update recovery; final support-matrix qualification remain separate
 owner slices.
+
+**Second Brain on a home server.** `SURFACE_URLS: Setup > Storage | Home | Management > Backup and restore`
+
+Use the S01 and S16 resource observations to size the qualified host profiles. Distinguish a
+mounted source, a library mirror and the live Instance in setup. With the desktop off, ingest
+a permitted change, open the updated card through an authenticated browser and restore it on
+a clean host with its notes, links and access controls intact. Test restart, lost mounts and
+low disk space without requiring public exposure or a cloud replica.
 
 ### 0.20.0 — Windows and macOS Background Agents and Bootstrap Completion
 
@@ -2046,6 +2163,14 @@ recovery fixtures.
 `NETWORK_DEFAULT: EXPLICIT_CONFIGURED_PATHS_ONLY`; rollback disables the network Source or folder
 shortcuts without changing canonical knowledge.
 
+**Second Brain capture.** `SURFACE_URLS: Windows tray > Quick Capture | macOS menu bar > Quick Capture | Inbox`
+
+Extend [the capture candidate](https://github.com/gabned/provelume/issues/224) with a
+user-configured shortcut for text, a link or a file while the main window is closed.
+Confirm the destination and durable receipt. Test pause, offline retry, duplicate submission
+and opening the resulting note from Home. Avoid passive clipboard collection or automatic
+classification. Preserve the existing network-folder and startup boundaries.
+
 ### 0.21.0 — Signed Desktop Releases and Safe Updaters
 
 **Depends on:** `0.20.0` bootstrap and the verified release chain.
@@ -2099,6 +2224,13 @@ policy and maintenance window; and tampered, revoked, unnotarized, incompatible,
 interrupted updates fail safely while the previous healthy runtime and Instance remain
 recoverable.
 
+**Second Brain continuity.** `SURFACE_URLS: Setup | Settings > Updates | Recovery | Home`
+
+Walk a first-time user through signed installation, opening an existing archive and choosing
+an update policy in plain language. Show what stays local and what the updater contacts.
+Interrupt an upgrade and verify the last healthy version can recover pins, notes, saved views
+and exact evidence references from the appropriate compatible backup. Repeat offline.
+
 ### 0.22.0 — Business and Cloud Contracts Preview
 
 **Depends on:** stable API, packaging and enforceable privacy boundaries.
@@ -2113,6 +2245,14 @@ provider-neutral encryption/KMS boundary; isolation and authorization conformanc
 
 **Exit gate:** personal self-hosted behavior remains intact and the same public contracts pass
 cross-tenant isolation tests without vendor-specific domain logic.
+
+**Household sharing assessment.** `SURFACE_URLS: Workspace permissions | Access preview`
+
+Evaluate an optional household space against the existing role and isolation contracts with
+synthetic users. Compare owner, viewer and revoked access to cards, attachments, search results,
+backlinks, counts and exports. Keep personal content private by default. Document feasibility,
+risks and a go or defer decision. This assessment grants no sharing rights and leaves
+collaborative workflows in the post-stable plan.
 
 ### 0.23.0 — 1.0 Release Candidate
 
@@ -2134,6 +2274,14 @@ Website/release/facts parity must keep every forecast feature visibly unavailabl
 **Exit gate:** the candidate remains stable for the documented qualification period with all
 1.0 blockers closed or explicitly removed from the support perimeter.
 
+**Second Brain regression matrix.** `SURFACE_URLS: Home | Explore | Add | Search | Timeline | Review | Recovery`
+
+Repeat the Itinerarium measures on the frozen candidate with synthetic household, archive and
+financial-record scenarios. Cover import, discovery, conflicting revisions, permission loss,
+offline use, client revocation, host migration, rollback and recovery. Trace each supported
+journey to device, build, observed human results, automated evidence and outstanding limitations.
+Treat regressions under the existing candidate exit rules without opening a new feature stream.
+
 ### 1.0.0 — Stable Provenance-first Platform
 
 **Depends on:** successful `0.23.0` qualification.
@@ -2150,6 +2298,14 @@ surfaces; immutable stable tag from the reviewed `main` result.
 portable, provider independence and no-AI/no-GitHub modes pass, update/rollback is supported,
 trust/privacy claims are evidence-backed, and self-hosted, Dedicated and Cloud use the same
 public Core contracts.
+
+**Second Brain support statement.** `SURFACE_URLS: Getting started | Help > Supported features | Export and restore`
+
+Publish the proven path from an empty Instance to a searchable card and a verified portable
+restore. State what works offline, which features need optional clients or providers and which
+hosts passed qualification. Link each support claim to the release-candidate evidence. Confirm
+that users can retrieve their originals and authored knowledge without a subscription, external
+AI or a separate editor. Keep unqualified capabilities out of the stable promise.
 
 ### 1.1.0 — Public Adapter SDK and Advanced Format Profiles
 
