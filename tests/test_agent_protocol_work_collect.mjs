@@ -463,3 +463,19 @@ test("current Work entrypoint is the canonical lifecycle collector", async()=>{
   await assert.rejects(native.collectLifecycle({repository:"gabned/provelume",repositoryId:0,pr:299}),
     /Independent stable identity/);
 });
+
+test("logical source budget counts every path and preserves the download ceiling", async()=>{
+  const tree = Array.from({length:32},(_,i)=>({...entries[0],path:String(i),size:64*1024**2}));
+  const fixture = () => host({[`/git/trees/${root}?recursive=1`]:{sha:root,tree,truncated:false}});
+  const cached = async()=>true;
+  const result = await collectSource({...fixture(),hasBlob:cached});
+  assert.equal(result.snapshot.tree.tree.length,32);
+  assert.equal(result.acquisition.cached_blobs,1);
+  tree.push({...entries[0],path:"extra",sha:base});
+  await assert.rejects(collectSource({...fixture(),hasBlob:cached}),/source size limit/);
+  tree.pop();
+  tree[0].size--;
+  await assert.rejects(collectSource({...fixture(),hasBlob:cached}),/inconsistent blob size/);
+  tree[0].size=100*1024**2+1;
+  await assert.rejects(collectSource({...fixture(),hasBlob:cached}),/blob size limit/);
+});

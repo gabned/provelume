@@ -25,7 +25,10 @@ from urllib.parse import quote
 SCHEMA = "agent-work-source/v1"
 MAX_ENTRIES = 100_000
 MAX_BLOB = 100 * 1024 * 1024
+# Recovery archives are processed in memory. Keep their original ceiling.
 MAX_TOTAL = 512 * 1024 * 1024
+# Source paths are processed one file at a time, including repeated blobs.
+MAX_SOURCE_BYTES = 2 * 1024**3
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
@@ -88,6 +91,7 @@ def valid_path(value: Any) -> str:
 def validate_entries(raw: Any) -> dict[str, dict]:
     require(isinstance(raw, list) and len(raw) <= MAX_ENTRIES, "tree entry limit or type")
     entries: dict[str, dict] = {}
+    sizes: dict[str, int] = {}
     total = 0
     for row in raw:
         require(isinstance(row, dict), "invalid tree entry")
@@ -103,8 +107,9 @@ def validate_entries(raw: Any) -> dict[str, dict]:
         if kind == "blob":
             size = row.get("size")
             require(type(size) is int and 0 <= size <= MAX_BLOB, "invalid or oversized blob")
+            require(sizes.setdefault(row["sha"], size) == size, "inconsistent blob size")
             total += size
-            require(total <= MAX_TOTAL, "source size limit exceeded")
+            require(total <= MAX_SOURCE_BYTES, "source size limit exceeded")
             entry["size"] = size
         entries[name] = entry
     for name in entries:
@@ -214,7 +219,7 @@ def inventory(root: Path) -> dict[str, dict]:
             else:
                 data = read_regular(path)
                 total += len(data)
-                require(total <= MAX_TOTAL, "source size limit exceeded")
+                require(total <= MAX_SOURCE_BYTES, "source size limit exceeded")
                 entries[relative] = {
                     "path": relative,
                     "mode": "100755" if mode & stat.S_IXUSR else "100644",
