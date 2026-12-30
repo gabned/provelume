@@ -21,6 +21,26 @@ SPEC.loader.exec_module(adapter)
 
 
 class PortableContractTests(unittest.TestCase):
+    def test_source_budget_is_independent_of_archive_limit(self):
+        rows = [dict(path=str(i), mode="100644", type="blob", sha="a"*40, size=64*1024**2)
+                for i in range(32)]
+        self.assertEqual(len(adapter.validate_entries(rows)), 32)
+        self.assertEqual(adapter.MAX_TOTAL, 512 * 1024**2)
+        with self.assertRaisesRegex(adapter.EvidenceError, "source size limit"):
+            adapter.validate_entries([*rows, dict(rows[0], path="extra", size=1, sha="b"*40)])
+        with self.assertRaisesRegex(adapter.EvidenceError, "inconsistent blob size"):
+            adapter.validate_entries([rows[0], dict(rows[1], size=1)])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX source materializer conformance")
+    def test_inventory_enforces_source_budget(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(adapter, "MAX_SOURCE_BYTES", 3):
+            root = Path(tmp)
+            (root / "a").write_bytes(b"abc")
+            self.assertEqual(len(adapter.inventory(root)), 1)
+            (root / "b").write_bytes(b"d")
+            with self.assertRaisesRegex(adapter.EvidenceError, "source size limit"):
+                adapter.inventory(root)
+
     def test_known_git_vectors(self):
         self.assertEqual(
             adapter.object_sha("blob", b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a"
